@@ -23,6 +23,7 @@ let storedConfig: Omit<typeof STORED_CONFIG, 'registered_at'> & {
 
 function makeSupabaseMock() {
   function builder(table: string) {
+    let excludedAccount = false
     const result = () => {
       switch (table) {
         case 'profiles':
@@ -33,7 +34,7 @@ function makeSupabaseMock() {
         case 'accounts':
           return { data: { id: 'acct-1', name: 'Acme' }, error: null }
         case 'whatsapp_config':
-          return { data: storedConfig, error: null }
+          return { data: excludedAccount ? null : storedConfig, error: null }
         default:
           return { data: null, error: null }
       }
@@ -41,7 +42,11 @@ function makeSupabaseMock() {
 
     const b: Record<string, unknown> = {}
     const chain = () => b
-    for (const m of ['select', 'eq', 'neq']) b[m] = vi.fn(chain)
+    for (const m of ['select', 'eq']) b[m] = vi.fn(chain)
+    b.neq = vi.fn(() => {
+      excludedAccount = true
+      return b
+    })
     b.insert = vi.fn((row: Record<string, unknown>) => {
       if (table === 'whatsapp_config') configInserts.push(row)
       return b
@@ -80,16 +85,17 @@ vi.mock('@/lib/supabase/server', () => ({
 
 const serviceRole = vi.hoisted(() => ({ lookups: 0 }))
 
-vi.mock('@supabase/supabase-js', () => ({
-  createClient: vi.fn(() => ({
-    from: vi.fn(() => {
+vi.mock('@/lib/flows/admin-client', () => ({
+  supabaseAdmin: () => ({
+    from: (table: string) => {
+      if (table === 'whatsapp_config') return makeSupabaseMock().from(table)
       serviceRole.lookups += 1
       const b: Record<string, unknown> = {}
       for (const m of ['select', 'eq', 'neq']) b[m] = vi.fn(() => b)
       b.maybeSingle = vi.fn(async () => ({ data: null, error: null }))
       return b
-    }),
-  })),
+    },
+  }),
 }))
 
 vi.mock('@/lib/whatsapp/encryption', () => ({
@@ -106,7 +112,7 @@ const meta = vi.hoisted(() => ({
 }))
 vi.mock('@/lib/whatsapp/meta-api', () => meta)
 
-import { DELETE, GET, POST } from './route'
+import { DELETE, GET, PATCH, POST } from './route'
 import { __resetRateLimitForTests } from '@/lib/rate-limit'
 
 function saveConfig(overrides: Record<string, unknown> = {}) {
@@ -249,6 +255,27 @@ describe('DELETE /api/whatsapp/config', () => {
     expect(res.status).toBe(200)
     expect(await res.json()).toEqual({ success: true })
     expect(configDeletes).toBe(1)
+  })
+})
+
+describe('PATCH /api/whatsapp/config', () => {
+  it('refuses a non-admin media retention change', async () => {
+    callerRole = 'viewer'
+    const res = await PATCH(new Request('http://localhost/api/whatsapp/config', {
+      method: 'PATCH',
+      body: JSON.stringify({ mirror_inbound_media: false }),
+    }))
+    expect(res.status).toBe(403)
+    expect(configUpdates).toHaveLength(0)
+  })
+
+  it('updates media retention only through the account-scoped server route', async () => {
+    const res = await PATCH(new Request('http://localhost/api/whatsapp/config', {
+      method: 'PATCH',
+      body: JSON.stringify({ mirror_inbound_media: false }),
+    }))
+    expect(res.status).toBe(200)
+    expect(configUpdates).toEqual([{ mirror_inbound_media: false }])
   })
 })
 

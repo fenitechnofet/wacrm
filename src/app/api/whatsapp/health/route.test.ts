@@ -30,6 +30,18 @@ vi.mock('@/lib/whatsapp/meta-api', () => ({
   getPhoneNumberHealth: (args: unknown) => getPhoneNumberHealth(args),
 }))
 
+vi.mock('@/lib/flows/admin-client', () => ({
+  supabaseAdmin: () => ({
+    from: () => {
+      const b: Record<string, unknown> = {}
+      b.select = () => b
+      b.eq = () => b
+      b.maybeSingle = async () => ({ data: storedConfig, error: null })
+      return b
+    },
+  }),
+}))
+
 import { GET } from './route'
 
 beforeEach(() => {

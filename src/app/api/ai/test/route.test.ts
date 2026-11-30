@@ -45,6 +45,12 @@ vi.mock('@/lib/ai/validate', () => ({
   },
 }))
 
+vi.mock('@/lib/flows/admin-client', () => ({
+  supabaseAdmin: () => ({
+    from: () => ({ select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: h.stored, error: null }) }) }) }),
+  }),
+}))
+
 import { POST } from './route'
 import { __resetRateLimitForTests } from '@/lib/rate-limit'
 

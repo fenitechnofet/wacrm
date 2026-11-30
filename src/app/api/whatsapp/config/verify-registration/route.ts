@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
-import { createClient } from '@/lib/supabase/server'
+import { getCurrentAccount, toErrorResponse } from '@/lib/auth/account'
+import { supabaseAdmin } from '@/lib/flows/admin-client'
 import { decrypt } from '@/lib/whatsapp/encryption'
 import {
   getSubscribedApps,
@@ -33,38 +34,18 @@ const t = getT('Api')
  * what the UI badges on.
  */
 export async function GET() {
-  const supabase = await createClient()
-  const {
-    data: { user },
-    error: authError,
-  } = await supabase.auth.getUser()
-  if (authError || !user) {
-    return NextResponse.json({ error: t('common.unauthorized') }, { status: 401 })
-  }
+  try {
+  const { accountId, userId } = await getCurrentAccount()
 
-  const limit = checkRateLimit(`whatsapp-admin:${user.id}`, RATE_LIMITS.whatsappAdmin)
+  const limit = checkRateLimit(`whatsapp-admin:${userId}`, RATE_LIMITS.whatsappAdmin)
   if (!limit.success) return rateLimitResponse(limit)
 
   // whatsapp_config is one-row-per-account post-017. Resolve the
   // caller's account_id so a teammate who joined an existing account
   // sees the same registration state as the admin who set it up.
-  const { data: profile } = await supabase
-    .from('profiles')
-    .select('account_id')
-    .eq('user_id', user.id)
-    .maybeSingle()
-  const accountId = profile?.account_id as string | undefined
-  if (!accountId) {
-    return NextResponse.json({
-      live: false,
-      checks: { config_exists: false },
-      message: t('common.profileNotLinked'),
-    })
-  }
-
-  const { data: config } = await supabase
+  const { data: config } = await supabaseAdmin()
     .from('whatsapp_config')
-    .select('*')
+    .select('access_token, phone_number_id, waba_id, registered_at, last_registration_error, subscribed_apps_at')
     .eq('account_id', accountId)
     .maybeSingle()
 
@@ -160,4 +141,7 @@ export async function GET() {
     registered_at: config.registered_at ?? null,
     subscribed_apps_at: config.subscribed_apps_at ?? null,
   })
+  } catch (error) {
+    return toErrorResponse(error)
+  }
 }

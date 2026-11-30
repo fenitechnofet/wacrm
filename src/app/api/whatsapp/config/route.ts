@@ -1,12 +1,12 @@
 import { NextResponse } from 'next/server'
-import { createClient } from '@/lib/supabase/server'
-import { createClient as createAdminClient } from '@supabase/supabase-js'
 import {
   ForbiddenError,
   UnauthorizedError,
+  getCurrentAccount,
   requireRole,
   toErrorResponse,
 } from '@/lib/auth/account'
+import { supabaseAdmin } from '@/lib/flows/admin-client'
 import {
   getSubscribedApps,
   listWabaPhoneNumbers,
@@ -43,34 +43,12 @@ const t = getT('Api')
  * Returns null if the user has no profile or no account; callers
  * should treat that the same as "not connected".
  */
-async function resolveAccountId(
-  supabase: Awaited<ReturnType<typeof createClient>>,
-  userId: string,
-): Promise<string | null> {
-  const { data, error } = await supabase
-    .from('profiles')
-    .select('account_id')
-    .eq('user_id', userId)
-    .maybeSingle()
-  if (error || !data?.account_id) return null
-  return data.account_id as string
-}
 
 // Lazy-initialised service-role client. We need it to detect a
 // phone_number_id already claimed by a *different* user — under RLS,
 // the user's own session can't see other users' rows, so the conflict
 // would be invisible without the service role.
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-let _adminClient: any = null
-function supabaseAdmin() {
-  if (!_adminClient) {
-    _adminClient = createAdminClient(
-      process.env.NEXT_PUBLIC_SUPABASE_URL!,
-      process.env.SUPABASE_SERVICE_ROLE_KEY!
-    )
-  }
-  return _adminClient
-}
 
 /**
  * Shape every failed Meta call into `{ error, meta }` — the actionable
@@ -108,30 +86,9 @@ function metaFailure(err: unknown, step: MetaConnectStep, ctx: MetaErrorContext)
  */
 export async function GET() {
   try {
-    const supabase = await createClient()
+    const { accountId } = await getCurrentAccount()
 
-    const {
-      data: { user },
-      error: authError,
-    } = await supabase.auth.getUser()
-
-    if (authError || !user) {
-      return NextResponse.json({ error: t('common.unauthorized') }, { status: 401 })
-    }
-
-    const accountId = await resolveAccountId(supabase, user.id)
-    if (!accountId) {
-      return NextResponse.json(
-        {
-          connected: false,
-          reason: 'no_account',
-          message: t('common.profileNotLinked'),
-        },
-        { status: 200 },
-      )
-    }
-
-    const { data: config, error: configError } = await supabase
+    const { data: config, error: configError } = await supabaseAdmin()
       .from('whatsapp_config')
       .select('phone_number_id, waba_id, access_token, status')
       .eq('account_id', accountId)
@@ -257,7 +214,8 @@ export async function GET() {
  */
 export async function POST(request: Request) {
   try {
-    const { supabase, accountId, userId } = await requireRole('admin')
+    const { accountId, userId } = await requireRole('admin')
+    const admin = supabaseAdmin()
 
     const limit = checkRateLimit(`whatsapp-admin:${userId}`, RATE_LIMITS.whatsappAdmin)
     if (!limit.success) return rateLimitResponse(limit)
@@ -389,7 +347,7 @@ export async function POST(request: Request) {
     // around), and we need the stored verify_token — the settings form
     // never shows it, so a save that leaves the field blank must keep it
     // rather than null it out.
-    const { data: existing } = await supabase
+    const { data: existing } = await admin
       .from('whatsapp_config')
       .select('id, registered_at, phone_number_id, verify_token')
       .eq('account_id', accountId)
@@ -510,7 +468,7 @@ export async function POST(request: Request) {
     }
 
     if (existing) {
-      const { error: updateError } = await supabase
+      const { error: updateError } = await admin
         .from('whatsapp_config')
         .update(baseRow)
         .eq('account_id', accountId)
@@ -527,7 +485,7 @@ export async function POST(request: Request) {
       // (NOT NULL post-017, UNIQUE so duplicates trip the constraint
       // up-front), `user_id` is the audit column identifying which
       // member of the account saved the config.
-      const { error: insertError } = await supabase
+      const { error: insertError } = await admin
         .from('whatsapp_config')
         .insert({
           account_id: accountId,
@@ -588,9 +546,9 @@ export async function POST(request: Request) {
  */
 export async function DELETE() {
   try {
-    const { supabase, accountId } = await requireRole('admin')
+    const { accountId } = await requireRole('admin')
 
-    const { error: deleteError } = await supabase
+    const { error: deleteError } = await supabaseAdmin()
       .from('whatsapp_config')
       .delete()
       .eq('account_id', accountId)
@@ -610,5 +568,27 @@ export async function DELETE() {
     }
     console.error('Error in WhatsApp config DELETE:', error)
     return NextResponse.json({ error: t('common.internalServerError') }, { status: 500 })
+  }
+}
+
+/** Update a non-credential setting without exposing table access to browsers. */
+export async function PATCH(request: Request) {
+  try {
+    const { accountId } = await requireRole('admin')
+    const body = await request.json().catch(() => null)
+    if (!body || typeof body.mirror_inbound_media !== 'boolean') {
+      return NextResponse.json({ error: t('common.invalidRequestBody') }, { status: 400 })
+    }
+    const { error } = await supabaseAdmin()
+      .from('whatsapp_config')
+      .update({ mirror_inbound_media: body.mirror_inbound_media })
+      .eq('account_id', accountId)
+    if (error) {
+      console.error('Error updating media retention:', error)
+      return NextResponse.json({ error: t('whatsappConfig.updateFailed') }, { status: 500 })
+    }
+    return NextResponse.json({ success: true })
+  } catch (error) {
+    return toErrorResponse(error)
   }
 }

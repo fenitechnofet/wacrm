@@ -322,6 +322,12 @@ export interface WhatsAppConfig {
   mirror_inbound_media?: boolean;
 }
 
+/** Browser-safe configuration metadata; credential ciphertext is server-only. */
+export type WhatsAppConfigMetadata = Omit<
+  WhatsAppConfig,
+  'access_token' | 'verify_token'
+> & { account_id: string; has_verify_token: boolean }
+
 // Raw Meta status enum. We persist this verbatim from Meta (sync + webhook)
 // rather than collapsing to a local TitleCase set — distinctions like
 // PAUSED vs DISABLED vs IN_APPEAL drive the edit/resubmit/delete flows.
