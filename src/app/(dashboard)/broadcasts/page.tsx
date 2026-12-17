@@ -228,6 +228,7 @@ export default function BroadcastsPage() {
                 </TableHead>
                 <TableHead className="hidden text-muted-foreground lg:table-cell">{t('table.delivery')}</TableHead>
                 <TableHead className="hidden text-muted-foreground lg:table-cell">{t('table.read')}</TableHead>
+                <TableHead className="hidden text-muted-foreground md:table-cell">{t('table.sendingApi')}</TableHead>
                 <TableHead className="text-muted-foreground">{t('table.status')}</TableHead>
                 <TableHead className="hidden text-muted-foreground sm:table-cell">{t('table.date')}</TableHead>
               </TableRow>
@@ -263,6 +264,13 @@ export default function BroadcastsPage() {
                         total={broadcast.total_recipients}
                         color="bg-blue-500"
                       />
+                    </TableCell>
+                    <TableCell className="hidden md:table-cell">
+                      <span className="inline-flex items-center rounded-full border border-border bg-muted px-2 py-0.5 text-xs font-medium text-muted-foreground">
+                        {broadcast.sending_api === 'marketing_messages'
+                          ? t('sendingApiMarketing')
+                          : t('sendingApiCloud')}
+                      </span>
                     </TableCell>
                     <TableCell>
                       <span

@@ -18,12 +18,16 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js';
 
-import { BroadcastError, type BroadcastPlan } from '@/lib/whatsapp/broadcast-core';
+import { BroadcastError, type BroadcastPlan, type SendingApi } from '@/lib/whatsapp/broadcast-core';
 import { DELIVERY_LOCK_STALE_MS } from '@/lib/whatsapp/broadcast-delivery-lease';
 import { chunk } from '@/lib/supabase/paged-query';
 import { decrypt } from '@/lib/whatsapp/encryption';
 import { resolveTemplateRow } from '@/lib/whatsapp/template-body';
 import { sanitizePhoneForMeta, isValidE164 } from '@/lib/whatsapp/phone-utils';
+import {
+  evaluateMarketingMessagesEligibility,
+  marketingMessagesIneligibleMessage,
+} from '@/lib/whatsapp/marketing-messages-eligibility';
 
 /** Which recipients a resume pass picks up. */
 export type ResumeScope = 'pending' | 'failed' | 'all';
@@ -144,7 +148,7 @@ export async function planBroadcastResume(
 ): Promise<ResumePlan> {
   const { data: broadcast, error: bcError } = await db
     .from('broadcasts')
-    .select('id, template_name, template_language')
+    .select('id, template_name, template_language, sending_api')
     .eq('id', broadcastId)
     .eq('account_id', accountId)
     .maybeSingle();
@@ -252,8 +256,35 @@ export async function planBroadcastResume(
     );
   }
 
+  const sendingApi: SendingApi = (broadcast.sending_api as SendingApi | null) ?? 'cloud_api';
+
+  // Re-validated at execution time, not just at the original creation —
+  // the account flag or the WABA's onboarding status may have changed
+  // in the time between the original pass and this resume.
+  if (sendingApi === 'marketing_messages') {
+    const { data: account } = await db
+      .from('accounts')
+      .select('feature_flags')
+      .eq('id', accountId)
+      .single();
+    const { eligible, reason } = evaluateMarketingMessagesEligibility({
+      featureEnabled: Boolean(account?.feature_flags?.includes('marketing_messages_api')),
+      onboardingStatus: config.marketing_messages_onboarding_status ?? null,
+      templateCategory: resolvedTemplate.row?.category ?? null,
+      templateStatus: resolvedTemplate.row?.status ?? null,
+    });
+    if (!eligible) {
+      throw new BroadcastError(
+        'marketing_messages_ineligible',
+        `Cannot resume: ${marketingMessagesIneligibleMessage(reason!)}`,
+        400
+      );
+    }
+  }
+
   const plan: BroadcastPlan = {
     broadcastId,
+    accountId,
     templateName: broadcast.template_name,
     templateLanguage: resolvedTemplate.language,
     phoneNumberId: config.phone_number_id,
@@ -267,6 +298,7 @@ export async function planBroadcastResume(
         : [],
     })),
     rejected: 0,
+    sendingApi,
   };
 
   return { plan, remaining, unsendable: unsendable.length };

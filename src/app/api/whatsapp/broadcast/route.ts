@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server'
 import { requireRole, toErrorResponse } from '@/lib/auth/account'
 import { supabaseAdmin } from '@/lib/flows/admin-client'
-import { sendTemplateMessage } from '@/lib/whatsapp/meta-api'
+import { sendTemplateMessage, sendMarketingMessage, MetaApiError } from '@/lib/whatsapp/meta-api'
 import { decrypt } from '@/lib/whatsapp/encryption'
 import type { SendTimeParams } from '@/lib/whatsapp/template-send-builder'
 import { resolveTemplateRow } from '@/lib/whatsapp/template-body'
@@ -17,6 +17,11 @@ import {
   RATE_LIMITS,
 } from '@/lib/rate-limit'
 import { getT } from '@/lib/i18n/translate'
+import {
+  evaluateMarketingMessagesEligibility,
+  marketingMessagesIneligibleMessage,
+} from '@/lib/whatsapp/marketing-messages-eligibility'
+import { isRecipientMarketingRestrictedCode, type SendingApi } from '@/lib/whatsapp/broadcast-core'
 
 const t = getT('Api')
 
@@ -25,6 +30,11 @@ interface BroadcastResult {
   status: 'sent' | 'failed'
   whatsapp_message_id?: string
   error?: string
+  error_code?: number | null
+  error_subcode?: number | null
+  error_title?: string | null
+  error_details?: string | null
+  meta_trace_id?: string | null
 }
 
 /**
@@ -93,7 +103,14 @@ export async function POST(request: Request) {
       template_name,
       template_language,
       template_params,
+      sending_api,
     } = body
+
+    // The wizard sends this once per campaign on every batch call
+    // (SEND_BATCH_SIZE recipients at a time) — re-validated on every
+    // call rather than trusted from the first, since the flag or the
+    // template's approval could change mid-campaign.
+    const sendingApi: SendingApi = sending_api === 'marketing_messages' ? 'marketing_messages' : 'cloud_api'
 
     // Normalize to a list of {phone, params} regardless of shape.
     let recipients: NewRecipient[]
@@ -164,6 +181,32 @@ export async function POST(request: Request) {
     }
     const templateRow = resolvedTemplate.row
 
+    // Backend enforcement — re-checked on every batch call, not trusted
+    // from the wizard's earlier eligibility read. A direct API call
+    // bypassing the UI, or the flag/onboarding state changing mid-
+    // campaign, must still be caught here.
+    if (sendingApi === 'marketing_messages') {
+      const { data: account } = await supabaseAdmin()
+        .from('accounts')
+        .select('feature_flags')
+        .eq('id', accountId)
+        .single()
+      const { eligible, reason } = evaluateMarketingMessagesEligibility({
+        featureEnabled: Boolean(account?.feature_flags?.includes('marketing_messages_api')),
+        onboardingStatus: config.marketing_messages_onboarding_status ?? null,
+        templateCategory: templateRow?.category ?? null,
+        templateStatus: templateRow?.status ?? null,
+      })
+      if (!eligible) {
+        return NextResponse.json(
+          { error: marketingMessagesIneligibleMessage(reason!) },
+          { status: 400 },
+        )
+      }
+    }
+
+    const send = sendingApi === 'marketing_messages' ? sendMarketingMessage : sendTemplateMessage
+
     const results: BroadcastResult[] = []
     let sentCount = 0
     let failedCount = 0
@@ -185,11 +228,11 @@ export async function POST(request: Request) {
       // that differ only in a trunk-prefix 0 still reach recipients.
       const variants = phoneVariants(sanitized)
       let sentMessageId: string | null = null
-      let lastError: string | null = null
+      let lastError: unknown = null
 
       for (const variant of variants) {
         try {
-          const result = await sendTemplateMessage({
+          const result = await send({
             phoneNumberId: config.phone_number_id,
             accessToken,
             to: variant,
@@ -203,13 +246,15 @@ export async function POST(request: Request) {
           lastError = null
           break
         } catch (error) {
+          lastError = error
+          // A recipient-level marketing restriction (131049) never
+          // deserves a retry — see broadcast-core.ts for the same rule
+          // applied to the public API's send loop.
+          const code = error instanceof MetaApiError ? error.code : null
+          if (isRecipientMarketingRestrictedCode(code)) break
           const errorMessage =
             error instanceof Error ? error.message : t('common.unknownError')
-          if (!isRecipientNotAllowedError(errorMessage)) {
-            lastError = errorMessage
-            break
-          }
-          lastError = errorMessage
+          if (!isRecipientNotAllowedError(errorMessage)) break
           // retry with next variant
         }
       }
@@ -222,14 +267,22 @@ export async function POST(request: Request) {
         })
         sentCount++
       } else {
+        const err = lastError instanceof MetaApiError ? lastError : null
+        const errorMessage =
+          lastError instanceof Error ? lastError.message : t('common.unknownError')
         console.error(
           `Failed to send broadcast to ${recipient.phone}:`,
-          lastError
+          errorMessage
         )
         results.push({
           phone: recipient.phone,
           status: 'failed',
-          error: lastError || t('common.unknownError'),
+          error: errorMessage,
+          error_code: err?.code ?? null,
+          error_subcode: err?.subcode ?? null,
+          error_title: err?.message ?? null,
+          error_details: err?.details ?? null,
+          meta_trace_id: err?.fbtraceId ?? null,
         })
         failedCount++
       }

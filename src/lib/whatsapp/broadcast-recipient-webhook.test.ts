@@ -108,6 +108,48 @@ describe('applyBroadcastRecipientStatus', () => {
     expect(rows[0].status).toBe('delivered');
   });
 
+  it('persists structured error fields (code/title/details) alongside the flattened message (migration 067)', async () => {
+    const rows = [{ id: 'r1', status: 'sent', sent_at: null, whatsapp_message_id: 'wamid.1' }];
+    const { db, updates } = makeDb(rows);
+    await expect(
+      applyBroadcastRecipientStatus(db, {
+        ...event('failed'),
+        failure: {
+          code: 131049,
+          title: 'This message was not delivered to maintain healthy ecosystem engagement.',
+          details: null,
+        },
+      })
+    ).resolves.toBe('updated');
+    expect(updates[0].patch).toMatchObject({
+      status: 'failed',
+      error_code: 131049,
+      error_title: 'This message was not delivered to maintain healthy ecosystem engagement.',
+      error_details: null,
+    });
+  });
+
+  it('a duplicate failed webhook for an already-failed recipient is a no-op (no corrupted counters)', async () => {
+    const rows = [{ id: 'r1', status: 'sent', sent_at: null, whatsapp_message_id: 'wamid.1' }];
+    const { db } = makeDb(rows);
+    const failedEvent = {
+      ...event('failed'),
+      failure: { code: 131049, title: 'Blocked', details: null },
+    };
+    await expect(applyBroadcastRecipientStatus(db, failedEvent)).resolves.toBe('updated');
+    // Meta redelivers the same webhook — the row is already 'failed',
+    // which is not in allowedPredecessors('failed'), so this must skip.
+    await expect(applyBroadcastRecipientStatus(db, failedEvent)).resolves.toBe('skipped');
+    expect(rows[0].status).toBe('failed');
+  });
+
+  it('an out-of-order "sent" arriving after "delivered" does not regress the row', async () => {
+    const rows = [{ id: 'r1', status: 'delivered', sent_at: null, whatsapp_message_id: 'wamid.1' }];
+    const { db } = makeDb(rows);
+    await expect(applyBroadcastRecipientStatus(db, event('sent'))).resolves.toBe('skipped');
+    expect(rows[0].status).toBe('delivered');
+  });
+
   it('skips unknown statuses without touching the database', async () => {
     const { db, updates } = makeDb([]);
     await expect(applyBroadcastRecipientStatus(db, event('deleted'))).resolves.toBe('skipped');

@@ -17,6 +17,16 @@ const ti = getT('Validation.interactive')
 const META_API_VERSION = 'v21.0'
 const META_API_BASE = `https://graph.facebook.com/${META_API_VERSION}`
 
+/**
+ * Marketing Messages API uses a locally scoped Graph version, verified
+ * working against the account onboarded for it. This is deliberately
+ * NOT the same constant as META_API_VERSION — bumping one must never
+ * bump the other, since every other Cloud API call in this file (the
+ * vast majority of traffic) has not been re-verified against v22.0.
+ */
+const META_MARKETING_API_VERSION = 'v22.0'
+const META_MARKETING_API_BASE = `https://graph.facebook.com/${META_MARKETING_API_VERSION}`
+
 export interface MetaSendResult {
   messageId: string
 }
@@ -523,32 +533,21 @@ export interface SendTemplateMessageArgs {
 }
 
 /**
- * Send a pre-approved WhatsApp message template. Required outside
- * the 24-hour window and for any first-touch messaging.
- *
- * Caller paths:
- *   - Legacy: pass `params: string[]` (body only). Same behaviour as
- *     before this helper learned about media + buttons.
- *   - Structured: pass `template` (and optionally `messageParams`).
- *     The full components array is built from the row so media
- *     headers + URL buttons land correctly.
+ * Build the `template` object (name/language/components) shared by
+ * both sendTemplateMessage (Cloud API) and sendMarketingMessage
+ * (Marketing Messages API) — identical template-payload shape, only
+ * the enclosing endpoint/top-level fields differ.
  */
-export async function sendTemplateMessage(
-  args: SendTemplateMessageArgs
-): Promise<MetaSendResult> {
-  const {
-    phoneNumberId,
-    accessToken,
-    to,
-    templateName,
-    language = 'en_US',
-    params,
-    template,
-    messageParams,
-    contextMessageId,
-  } = args
-  const url = `${META_API_BASE}/${phoneNumberId}/messages`
-
+function buildTemplatePayload(
+  templateName: string,
+  language: string,
+  opts: {
+    params?: string[]
+    template?: MessageTemplate
+    messageParams?: SendTimeParams
+  },
+): Record<string, unknown> {
+  const { params, template, messageParams } = opts
   const templatePayload: Record<string, unknown> = {
     name: templateName,
     language: { code: language },
@@ -577,11 +576,138 @@ export async function sendTemplateMessage(
     ]
   }
 
+  return templatePayload
+}
+
+/**
+ * Send a pre-approved WhatsApp message template. Required outside
+ * the 24-hour window and for any first-touch messaging.
+ *
+ * Caller paths:
+ *   - Legacy: pass `params: string[]` (body only). Same behaviour as
+ *     before this helper learned about media + buttons.
+ *   - Structured: pass `template` (and optionally `messageParams`).
+ *     The full components array is built from the row so media
+ *     headers + URL buttons land correctly.
+ */
+export async function sendTemplateMessage(
+  args: SendTemplateMessageArgs
+): Promise<MetaSendResult> {
+  const {
+    phoneNumberId,
+    accessToken,
+    to,
+    templateName,
+    language = 'en_US',
+    params,
+    template,
+    messageParams,
+    contextMessageId,
+  } = args
+  const url = `${META_API_BASE}/${phoneNumberId}/messages`
+
+  const templatePayload = buildTemplatePayload(templateName, language, {
+    params,
+    template,
+    messageParams,
+  })
+
   const body: Record<string, unknown> = {
     messaging_product: 'whatsapp',
     ...recipientFields(to),
     type: 'template',
     template: templatePayload,
+  }
+  if (contextMessageId) {
+    body.context = { message_id: contextMessageId }
+  }
+
+  const response = await fetch(url, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${accessToken}`,
+    },
+    body: JSON.stringify(body),
+  })
+  if (!response.ok) {
+    await throwMetaError(response, `Meta API error: ${response.status}`)
+  }
+  const data = await response.json()
+  return { messageId: data.messages[0].id }
+}
+
+/**
+ * Meta's `product_policy` on the Marketing Messages endpoint. STRICT
+ * never falls back to Cloud API when onboarding requirements aren't
+ * met — required by this rollout's "no automatic fallback" rule.
+ * CLOUD_API_FALLBACK exists on Meta's side but is deliberately not
+ * exposed as a caller option yet; wiring it in would silently violate
+ * that rule the moment someone passed it.
+ */
+export type MarketingMessageProductPolicy = 'STRICT'
+
+export interface SendMarketingMessageArgs extends SendTemplateMessageArgs {
+  /** Defaults to 'STRICT' — see MarketingMessageProductPolicy. */
+  productPolicy?: MarketingMessageProductPolicy
+}
+
+/**
+ * Send a marketing-category template via Meta's Marketing Messages
+ * API (`POST /{phone_number_id}/marketing_messages`), Meta's
+ * optimized send path for marketing templates — same templates,
+ * phone numbers, and per-message billing as the Cloud API, but routed
+ * through a separate endpoint that requires WABA-level onboarding.
+ *
+ * Deliberately a separate function from sendTemplateMessage rather
+ * than a branch inside it:
+ *   - the endpoint and top-level body shape differ (`product_policy`,
+ *     a distinct URL) even though the `template` object is identical;
+ *   - this endpoint accepts ONLY approved Marketing-category
+ *     templates — mixing that constraint into the general-purpose
+ *     sender risked a future Cloud API caller inheriting it by
+ *     accident;
+ *   - `sendTemplateMessage` is relied on by paths well beyond
+ *     campaigns (resume, the public API) and must not change
+ *     behaviour as part of this feature.
+ *
+ * Caller is responsible for eligibility (onboarding status, account
+ * feature flag, template category/approval) — this function only
+ * performs the send. See `evaluateMarketingMessagesEligibility` in
+ * `marketing-messages-eligibility.ts`.
+ *
+ * No fallback: a failure here is never retried against
+ * sendTemplateMessage. Caller must not do so either.
+ */
+export async function sendMarketingMessage(
+  args: SendMarketingMessageArgs
+): Promise<MetaSendResult> {
+  const {
+    phoneNumberId,
+    accessToken,
+    to,
+    templateName,
+    language = 'en_US',
+    params,
+    template,
+    messageParams,
+    contextMessageId,
+    productPolicy = 'STRICT',
+  } = args
+  const url = `${META_MARKETING_API_BASE}/${phoneNumberId}/marketing_messages`
+
+  const templatePayload = buildTemplatePayload(templateName, language, {
+    params,
+    template,
+    messageParams,
+  })
+
+  const body: Record<string, unknown> = {
+    messaging_product: 'whatsapp',
+    ...recipientFields(to),
+    type: 'template',
+    template: templatePayload,
+    product_policy: productPolicy,
   }
   if (contextMessageId) {
     body.context = { message_id: contextMessageId }

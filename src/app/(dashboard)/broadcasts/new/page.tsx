@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { createClient } from '@/lib/supabase/client';
 import { useAuth } from '@/hooks/use-auth';
@@ -10,7 +10,8 @@ import { Step1ChooseTemplate } from '@/components/broadcasts/step1-choose-templa
 import { Step2SelectAudience } from '@/components/broadcasts/step2-select-audience';
 import { Step3Personalize } from '@/components/broadcasts/step3-personalize';
 import { Step4ScheduleSend } from '@/components/broadcasts/step4-schedule-send';
-import { useBroadcastSending } from '@/hooks/use-broadcast-sending';
+import { useBroadcastSending, type SendingApi } from '@/hooks/use-broadcast-sending';
+import { evaluateMarketingMessagesEligibility } from '@/lib/whatsapp/marketing-messages-eligibility';
 import { Check } from 'lucide-react';
 import { useTranslations } from 'next-intl';
 
@@ -45,6 +46,39 @@ export default function NewBroadcastPage() {
   >({});
   const [headerMediaUrl, setHeaderMediaUrl] = useState('');
   const [name, setName] = useState('');
+  const [sendingApi, setSendingApi] = useState<SendingApi>('cloud_api');
+
+  // Account-level feature flag + the WABA's cached Meta onboarding
+  // status, fetched once. The same eligibility function runs again on
+  // the backend (createBroadcast / the broadcast route) before any
+  // send — this read only decides whether to OFFER the option.
+  const [marketingMessagesEnabled, setMarketingMessagesEnabled] = useState(false);
+  const [onboardingStatus, setOnboardingStatus] = useState<string | null>(null);
+  useEffect(() => {
+    if (!accountId) return;
+    const supabase = createClient();
+    (async () => {
+      const [{ data: account }, { data: config }] = await Promise.all([
+        supabase.from('accounts').select('feature_flags').eq('id', accountId).single(),
+        supabase
+          .from('whatsapp_config')
+          .select('marketing_messages_onboarding_status')
+          .eq('account_id', accountId)
+          .maybeSingle(),
+      ]);
+      setMarketingMessagesEnabled(
+        Boolean(account?.feature_flags?.includes('marketing_messages_api')),
+      );
+      setOnboardingStatus(config?.marketing_messages_onboarding_status ?? null);
+    })();
+  }, [accountId]);
+
+  const marketingMessagesEligibility = evaluateMarketingMessagesEligibility({
+    featureEnabled: marketingMessagesEnabled,
+    onboardingStatus,
+    templateCategory: template?.category ?? null,
+    templateStatus: template?.status ?? null,
+  });
 
   async function handleSend() {
     if (!template) return;
@@ -62,6 +96,7 @@ export default function NewBroadcastPage() {
         },
         variables,
         headerMediaUrl,
+        sendingApi,
       });
       if (interruption === 'lease_lost') toast.warning(t('toastSendTakenOver'));
       if (interruption === 'lease_error') toast.error(t('toastSendInterrupted'));
@@ -121,6 +156,7 @@ export default function NewBroadcastPage() {
       read_count: 0,
       replied_count: 0,
       failed_count: 0,
+      sending_api: sendingApi,
     });
 
     if (error) {
@@ -228,6 +264,9 @@ export default function NewBroadcastPage() {
               onBack={() => setCurrentStep(2)}
               isProcessing={isProcessing}
               progress={progress}
+              sendingApi={sendingApi}
+              onSendingApiChange={setSendingApi}
+              marketingMessagesEligible={marketingMessagesEligibility.eligible}
             />
           )}
         </div>

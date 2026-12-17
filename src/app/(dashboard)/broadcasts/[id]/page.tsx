@@ -592,7 +592,7 @@ export default function BroadcastDetailPage() {
                   <TableHead className="text-muted-foreground">{t('table.contact')}</TableHead>
                   <TableHead className="text-muted-foreground">{t('table.phone')}</TableHead>
                   <TableHead className="text-muted-foreground">{t('table.status')}</TableHead>
-                  <TableHead className="text-muted-foreground">{t('table.sent')}</TableHead>
+                  <TableHead className="text-muted-foreground" title={t('sentColumnHint')}>{t('table.sent')}</TableHead>
                   <TableHead className="text-muted-foreground">{t('table.delivered')}</TableHead>
                   <TableHead className="text-muted-foreground">{t('table.read')}</TableHead>
                   <TableHead className="text-muted-foreground">{t('table.error')}</TableHead>
@@ -631,8 +631,15 @@ export default function BroadcastDetailPage() {
                           ? new Date(recipient.read_at).toLocaleString()
                           : '-'}
                       </TableCell>
-                      <TableCell className="max-w-xs truncate text-xs text-red-400">
-                        {recipient.error_message ?? '-'}
+                      <TableCell className="max-w-xs text-xs text-red-400">
+                        {recipient.error_code === 131049 && (
+                          <span className="mr-1.5 inline-flex items-center rounded-full border border-red-500/30 bg-red-500/10 px-1.5 py-0.5 text-[10px] font-medium text-red-400">
+                            {t('marketingRestrictedBadge')}
+                          </span>
+                        )}
+                        <span className="truncate" title={recipient.error_details ?? recipient.error_message ?? undefined}>
+                          {recipient.error_message ?? '-'}
+                        </span>
                       </TableCell>
                     </TableRow>
                   );

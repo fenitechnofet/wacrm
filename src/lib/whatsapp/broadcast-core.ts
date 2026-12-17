@@ -18,7 +18,11 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js';
 
-import { sendTemplateMessage } from '@/lib/whatsapp/meta-api';
+import {
+  sendTemplateMessage,
+  sendMarketingMessage,
+  MetaApiError,
+} from '@/lib/whatsapp/meta-api';
 import { decrypt } from '@/lib/whatsapp/encryption';
 import {
   parseInternationalPhone,
@@ -28,6 +32,58 @@ import {
 import { resolveTemplateRow } from '@/lib/whatsapp/template-body';
 import type { MessageTemplate } from '@/types';
 import { findOrCreateContact } from '@/lib/api/v1/contacts';
+import {
+  evaluateMarketingMessagesEligibility,
+  marketingMessagesIneligibleMessage,
+} from '@/lib/whatsapp/marketing-messages-eligibility';
+
+export type SendingApi = 'cloud_api' | 'marketing_messages';
+
+/**
+ * Meta error codes that mean "this recipient is restricted from
+ * receiving marketing messages right now" — never worth a phone
+ * variant retry, and never a reason to fall back to the Cloud API.
+ * 131049: per-user marketing template limit / healthy ecosystem
+ * engagement restriction (the Saaransh campaign's failure mode).
+ */
+const RECIPIENT_MARKETING_RESTRICTED_CODES = new Set([131049]);
+
+export function isRecipientMarketingRestrictedCode(
+  code: number | null | undefined,
+): boolean {
+  return typeof code === 'number' && RECIPIENT_MARKETING_RESTRICTED_CODES.has(code);
+}
+
+interface RecipientErrorFields {
+  error_message: string;
+  error_code: number | null;
+  error_subcode: number | null;
+  error_title: string | null;
+  error_details: string | null;
+  meta_trace_id: string | null;
+}
+
+function recipientErrorFields(error: unknown): RecipientErrorFields {
+  if (error instanceof MetaApiError) {
+    return {
+      error_message: error.message,
+      error_code: error.code,
+      error_subcode: error.subcode,
+      error_title: error.message,
+      error_details: error.details,
+      meta_trace_id: error.fbtraceId,
+    };
+  }
+  const message = error instanceof Error ? error.message : 'Unknown error';
+  return {
+    error_message: message,
+    error_code: null,
+    error_subcode: null,
+    error_title: null,
+    error_details: null,
+    meta_trace_id: null,
+  };
+}
 
 /** Thrown by createBroadcast on a caller-visible failure; route maps it. */
 export class BroadcastError extends Error {
@@ -53,6 +109,8 @@ export interface CreateBroadcastParams {
   templateName: string;
   templateLanguage?: string | null;
   recipients: BroadcastRecipientInput[];
+  /** Defaults to 'cloud_api' — every existing caller is unaffected. */
+  sendingApi?: SendingApi;
 }
 
 interface PlannedRecipient {
@@ -63,6 +121,7 @@ interface PlannedRecipient {
 
 export interface BroadcastPlan {
   broadcastId: string;
+  accountId: string;
   templateName: string;
   templateLanguage: string;
   phoneNumberId: string;
@@ -71,6 +130,8 @@ export interface BroadcastPlan {
   planned: PlannedRecipient[];
   /** Phones rejected up front (invalid E.164) — counted as failed. */
   rejected: number;
+  /** Which Meta API this plan sends through. Fixed at creation time. */
+  sendingApi: SendingApi;
 }
 
 export interface CreatedBroadcastPlan extends BroadcastPlan {
@@ -92,6 +153,7 @@ export async function createBroadcast(
   params: CreateBroadcastParams
 ): Promise<CreatedBroadcastPlan> {
   const { name, templateName, recipients } = params;
+  const sendingApi: SendingApi = params.sendingApi ?? 'cloud_api';
 
   if (!templateName) {
     throw new BroadcastError('bad_request', "'template_name' is required", 400);
@@ -143,6 +205,31 @@ export async function createBroadcast(
     );
   }
   const templateRow = resolvedTemplate.row;
+
+  // Re-validated here (not just in the UI) per the Phase 2 requirement
+  // that eligibility is enforced on the backend. A stale wizard state,
+  // a direct public-API call, or the flag being flipped off between
+  // page load and submit must all land here, not slip through.
+  if (sendingApi === 'marketing_messages') {
+    const { data: account } = await db
+      .from('accounts')
+      .select('feature_flags')
+      .eq('id', accountId)
+      .single();
+    const { eligible, reason } = evaluateMarketingMessagesEligibility({
+      featureEnabled: Boolean(account?.feature_flags?.includes('marketing_messages_api')),
+      onboardingStatus: config.marketing_messages_onboarding_status ?? null,
+      templateCategory: templateRow?.category ?? null,
+      templateStatus: templateRow?.status ?? null,
+    });
+    if (!eligible) {
+      throw new BroadcastError(
+        'marketing_messages_ineligible',
+        marketingMessagesIneligibleMessage(reason!),
+        400
+      );
+    }
+  }
 
   // Resolve each recipient to a contact. Invalid phones are dropped
   // (counted as rejected) rather than aborting the whole broadcast.
@@ -218,6 +305,7 @@ export async function createBroadcast(
       // Frozen per-recipient params (migration 038) — without them a
       // resume of this broadcast has no way to reconstruct {{1}}.
       p_template_params: deduped.map((r) => r.params),
+      p_sending_api: sendingApi,
     }
   );
   if (createErr || !createdRows || createdRows.length === 0) {
@@ -239,6 +327,7 @@ export async function createBroadcast(
 
   return {
     broadcastId,
+    accountId,
     templateName,
     templateLanguage: resolvedTemplate.language,
     phoneNumberId: config.phone_number_id,
@@ -246,6 +335,7 @@ export async function createBroadcast(
     templateRow,
     planned,
     rejected,
+    sendingApi,
     duplicates: resolved.length - deduped.length,
   };
 }
@@ -263,18 +353,82 @@ export async function createBroadcast(
  * here — only the terminal `status` — otherwise a manual value would
  * race and clobber the trigger-maintained counts.
  */
+/**
+ * Re-checks the account flag + Meta onboarding status immediately
+ * before each marketing_messages send inside deliverBroadcast's loop.
+ *
+ * createBroadcast / planBroadcastResume already gate eligibility once,
+ * up front — but a `BroadcastPlan` can carry up to MAX_RECIPIENTS
+ * (1000) sends inside a single deliverBroadcast() call running in
+ * `after()`, which can take minutes. An account admin disabling the
+ * flag mid-campaign must stop the REST of that in-flight pass, not
+ * just block the next campaign — otherwise "disabling the flag stops
+ * further Marketing Messages sends" is only true between campaigns,
+ * never during one. Template category/approval are not re-checked
+ * here: they come from the plan's already-resolved `templateRow` and
+ * do not change within the lifetime of one delivery pass the way an
+ * account-level flag or a WABA's onboarding status can.
+ */
+async function isMarketingMessagesStillEligible(
+  db: SupabaseClient,
+  plan: BroadcastPlan,
+): Promise<boolean> {
+  const [{ data: account }, { data: config }] = await Promise.all([
+    db.from('accounts').select('feature_flags').eq('id', plan.accountId).single(),
+    db
+      .from('whatsapp_config')
+      .select('marketing_messages_onboarding_status')
+      .eq('account_id', plan.accountId)
+      .single(),
+  ]);
+  const { eligible } = evaluateMarketingMessagesEligibility({
+    featureEnabled: Boolean(account?.feature_flags?.includes('marketing_messages_api')),
+    onboardingStatus: config?.marketing_messages_onboarding_status ?? null,
+    templateCategory: plan.templateRow?.category ?? null,
+    templateStatus: plan.templateRow?.status ?? null,
+  });
+  return eligible;
+}
+
 export async function deliverBroadcast(
   db: SupabaseClient,
   plan: BroadcastPlan
 ): Promise<void> {
+  const send = plan.sendingApi === 'marketing_messages' ? sendMarketingMessage : sendTemplateMessage;
+  // Sticky once tripped — no need to re-query Meta/account state for
+  // every remaining recipient once this pass has already been told to
+  // stop; every recipient after this point gets the same outcome.
+  let marketingMessagesDisabledMidRun = false;
+
   for (const recipient of plan.planned) {
+    if (plan.sendingApi === 'marketing_messages') {
+      if (!marketingMessagesDisabledMidRun) {
+        const stillEligible = await isMarketingMessagesStillEligible(db, plan);
+        if (!stillEligible) marketingMessagesDisabledMidRun = true;
+      }
+      if (marketingMessagesDisabledMidRun) {
+        // Never falls back to Cloud API — the campaign stops, with a
+        // reason an operator can act on, rather than silently
+        // switching sending method mid-campaign.
+        await db
+          .from('broadcast_recipients')
+          .update({
+            status: 'failed',
+            error_message:
+              'Marketing Messages API was disabled for this account while the campaign was still sending.',
+          })
+          .eq('id', recipient.recipientRowId);
+        continue;
+      }
+    }
+
     const variants = phoneVariants(recipient.phone);
     let sentMessageId: string | null = null;
-    let lastError: string | null = null;
+    let lastError: unknown = null;
 
     for (const variant of variants) {
       try {
-        const result = await sendTemplateMessage({
+        const result = await send({
           phoneNumberId: plan.phoneNumberId,
           accessToken: plan.accessToken,
           to: variant,
@@ -287,9 +441,15 @@ export async function deliverBroadcast(
         lastError = null;
         break;
       } catch (error) {
+        lastError = error;
+        // A recipient-level marketing restriction (131049) is never
+        // worth another variant — a different phone shape reaches the
+        // same restricted recipient, and retrying risks extending the
+        // 24h restriction window per Meta's guidance. Everything else
+        // falls through to the existing "not in allowed list" retry.
+        const code = error instanceof MetaApiError ? error.code : null;
+        if (isRecipientMarketingRestrictedCode(code)) break;
         const message = error instanceof Error ? error.message : 'Unknown error';
-        lastError = message;
-        // Only a "recipient not allowed" error is worth another variant.
         if (!isRecipientNotAllowedError(message)) break;
       }
     }
@@ -302,14 +462,25 @@ export async function deliverBroadcast(
           sent_at: new Date().toISOString(),
           whatsapp_message_id: sentMessageId,
           error_message: null,
+          error_code: null,
+          error_subcode: null,
+          error_title: null,
+          error_details: null,
+          meta_trace_id: null,
         })
         .eq('id', recipient.recipientRowId);
     } else {
+      const fields = recipientErrorFields(lastError ?? new Error('Unknown error'));
       await db
         .from('broadcast_recipients')
         .update({
           status: 'failed',
-          error_message: lastError || 'Unknown error',
+          error_message: fields.error_message,
+          error_code: fields.error_code,
+          error_subcode: fields.error_subcode,
+          error_title: fields.error_title,
+          error_details: fields.error_details,
+          meta_trace_id: fields.meta_trace_id,
         })
         .eq('id', recipient.recipientRowId);
     }

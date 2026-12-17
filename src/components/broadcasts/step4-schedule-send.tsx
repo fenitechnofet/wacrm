@@ -15,8 +15,9 @@ import {
   DialogTitle,
   DialogTrigger,
 } from '@/components/ui/dialog';
-import { ArrowLeft, Send, Loader2, Users, Save } from 'lucide-react';
+import { ArrowLeft, Send, Loader2, Users, Save, Megaphone } from 'lucide-react';
 import { useTranslations } from 'next-intl';
+import type { SendingApi } from '@/hooks/use-broadcast-sending';
 
 interface Step4Props {
   name: string;
@@ -28,6 +29,17 @@ interface Step4Props {
   onBack: () => void;
   isProcessing: boolean;
   progress: number;
+  /** Currently selected send method — defaults to 'cloud_api' upstream. */
+  sendingApi: SendingApi;
+  onSendingApiChange: (api: SendingApi) => void;
+  /**
+   * Whether this account + template is eligible for the Marketing
+   * Messages option right now (account flag + Meta onboarding +
+   * Marketing category + Approved template). When false the option
+   * is shown but disabled, not hidden, so the user understands it
+   * exists and why it isn't available yet.
+   */
+  marketingMessagesEligible: boolean;
 }
 
 export function Step4ScheduleSend({
@@ -40,6 +52,9 @@ export function Step4ScheduleSend({
   onBack,
   isProcessing,
   progress,
+  sendingApi,
+  onSendingApiChange,
+  marketingMessagesEligible,
 }: Step4Props) {
   const t = useTranslations('Broadcasts.wizard');
   const [showConfirm, setShowConfirm] = useState(false);
@@ -119,6 +134,64 @@ export function Step4ScheduleSend({
             <p className="text-xs text-muted-foreground">{t('scheduleSend.language')}</p>
             <p className="text-foreground">{template.language ?? 'en_US'}</p>
           </div>
+        </div>
+      </div>
+
+      {/* Sending method */}
+      <div className="rounded-xl border border-border bg-card/50 p-4 space-y-3">
+        <div>
+          <p className="text-sm font-medium text-foreground">{t('scheduleSend.sendingMethod')}</p>
+          <p className="text-xs text-muted-foreground">{t('scheduleSend.sendingMethodHint')}</p>
+        </div>
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+          <button
+            type="button"
+            disabled={isProcessing}
+            onClick={() => onSendingApiChange('cloud_api')}
+            className={`flex items-start gap-2 rounded-lg border p-3 text-left transition-colors disabled:opacity-50 ${
+              sendingApi === 'cloud_api'
+                ? 'border-primary bg-primary/10'
+                : 'border-border hover:bg-muted'
+            }`}
+          >
+            <Send className="mt-0.5 h-4 w-4 text-primary" />
+            <span>
+              <span className="block text-sm font-medium text-foreground">
+                {t('scheduleSend.cloudApi')}
+              </span>
+              <span className="block text-xs text-muted-foreground">
+                {t('scheduleSend.cloudApiHint')}
+              </span>
+            </span>
+          </button>
+
+          <button
+            type="button"
+            disabled={isProcessing || !marketingMessagesEligible}
+            onClick={() => onSendingApiChange('marketing_messages')}
+            title={
+              marketingMessagesEligible
+                ? undefined
+                : t('scheduleSend.marketingMessagesIneligible')
+            }
+            className={`flex items-start gap-2 rounded-lg border p-3 text-left transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
+              sendingApi === 'marketing_messages'
+                ? 'border-primary bg-primary/10'
+                : 'border-border hover:bg-muted'
+            }`}
+          >
+            <Megaphone className="mt-0.5 h-4 w-4 text-primary" />
+            <span>
+              <span className="block text-sm font-medium text-foreground">
+                {t('scheduleSend.marketingMessages')}
+              </span>
+              <span className="block text-xs text-muted-foreground">
+                {marketingMessagesEligible
+                  ? t('scheduleSend.marketingMessagesHint')
+                  : t('scheduleSend.marketingMessagesIneligible')}
+              </span>
+            </span>
+          </button>
         </div>
       </div>
 

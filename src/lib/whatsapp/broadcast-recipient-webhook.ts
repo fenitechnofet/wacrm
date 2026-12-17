@@ -38,7 +38,18 @@ export async function applyBroadcastRecipientStatus(
   if (event.status === 'sent') update.sent_at = event.occurredAt;
   if (event.status === 'delivered') update.delivered_at = event.occurredAt;
   if (event.status === 'read') update.read_at = event.occurredAt;
-  if (event.failure) update.error_message = failureMessage(event.failure);
+  if (event.failure) {
+    // Structured alongside the existing flattened string (migration
+    // 067) — error_code is what makes "every 131049 in this campaign"
+    // a direct filter instead of a LIKE scan over error_message.
+    // error_subcode and meta_trace_id are left untouched: Meta's
+    // `statuses` webhook payload never carries either field, only a
+    // synchronous API error response does.
+    update.error_message = failureMessage(event.failure);
+    update.error_code = event.failure.code;
+    update.error_title = event.failure.title;
+    update.error_details = event.failure.details;
+  }
 
   const { data, error } = await db
     .from('broadcast_recipients')
