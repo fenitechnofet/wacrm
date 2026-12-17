@@ -892,9 +892,12 @@
         "recipients": "Destinatarios",
         "delivery": "Entrega",
         "read": "Leídos",
+        "sendingApi": "API de envío",
         "status": "Estado",
         "date": "Fecha"
       },
+      "sendingApiCloud": "API Cloud",
+      "sendingApiMarketing": "Mensajes de Marketing",
       "errorLoad": "Error al cargar las difusiones",
       "broadcastInProgress": "Difusión en curso",
       "retry": "Reintentar"
@@ -939,6 +942,8 @@
         "read": "Leído",
         "error": "Error"
       },
+      "sentColumnHint": "Aceptado por la API de Meta — no es lo mismo que entregado al dispositivo del destinatario.",
+      "marketingRestrictedBadge": "131049",
       "stats": {
         "totalRecipients": "Total de destinatarios",
         "sent": "Enviados",
@@ -1089,7 +1094,14 @@
         "estimatedReach": "Alcance estimado",
         "language": "Idioma",
         "confirmTitle": "Confirmar difusión",
-        "confirmDesc": "Estás a punto de enviar esta difusión a <b>{count, number}</b> {count, plural, =1 {contacto} other {contactos}} con la plantilla <b>{template}</b>. Esta acción no se puede deshacer."
+        "confirmDesc": "Estás a punto de enviar esta difusión a <b>{count, number}</b> {count, plural, =1 {contacto} other {contactos}} con la plantilla <b>{template}</b>. Esta acción no se puede deshacer.",
+        "sendingMethod": "Método de envío",
+        "sendingMethodHint": "Elige qué API de Meta entrega esta campaña.",
+        "cloudApi": "API Cloud estándar",
+        "cloudApiHint": "Predeterminado. Funciona con cualquier plantilla aprobada.",
+        "marketingMessages": "API de Mensajes de Marketing",
+        "marketingMessagesHint": "Ruta de envío optimizada de Meta para plantillas de marketing.",
+        "marketingMessagesIneligible": "Requiere una cuenta habilitada, una plantilla de categoría Marketing aprobada y la función de Mensajes de Marketing activada."
       }
     },
     "sending": {

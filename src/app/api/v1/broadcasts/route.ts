@@ -58,6 +58,11 @@ export async function POST(request: Request) {
     const templateName =
       typeof body.template_name === 'string' ? body.template_name : '';
     const recipients = Array.isArray(body.recipients) ? body.recipients : [];
+    // Defaults to 'cloud_api' — existing integrators who don't send this
+    // field see no change in behavior. Eligibility (feature flag, Meta
+    // onboarding, template category/approval) is re-validated inside
+    // createBroadcast regardless of what the caller claims here.
+    const sendingApi = body.sending_api === 'marketing_messages' ? 'marketing_messages' : 'cloud_api';
 
     const auditUserId = await resolveAuditUserId(ctx.supabase, ctx.accountId);
 
@@ -72,6 +77,7 @@ export async function POST(request: Request) {
         to: typeof r?.to === 'string' ? r.to : '',
         params: Array.isArray(r?.params) ? r.params : undefined,
       })),
+      sendingApi,
     });
 
     // Fan out after the response is sent. Uses the same service-role
@@ -83,6 +89,7 @@ export async function POST(request: Request) {
       {
         broadcast_id: plan.broadcastId,
         status: 'sending',
+        sending_api: plan.sendingApi,
         total_recipients: plan.planned.length,
         accepted: plan.planned.length,
         rejected: plan.rejected,

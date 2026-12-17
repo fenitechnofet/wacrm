@@ -421,6 +421,7 @@ export interface Deal {
 
 export type BroadcastStatus = 'draft' | 'scheduled' | 'sending' | 'sent' | 'failed';
 export type RecipientStatus = 'pending' | 'sent' | 'delivered' | 'read' | 'replied' | 'failed';
+export type SendingApi = 'cloud_api' | 'marketing_messages';
 
 export interface Broadcast {
   id: string;
@@ -438,6 +439,8 @@ export interface Broadcast {
   read_count: number;
   replied_count: number;
   failed_count: number;
+  /** Which Meta API this campaign sends through. Added in migration 067. */
+  sending_api: SendingApi;
   /**
    * Set while a server-side delivery pass is fanning out, NULL when
    * idle. Claimed with a conditional UPDATE so two resumes can't both
@@ -476,6 +479,14 @@ export interface BroadcastRecipient {
    * Added in migration 038; null on rows created before it.
    */
   template_params?: string[] | null;
+  /** Mirrors the parent broadcast's sending_api. Added in migration 067. */
+  sending_api: SendingApi;
+  /** Structured Meta error fields, alongside error_message. Added in migration 067. */
+  error_code?: number | null;
+  error_subcode?: number | null;
+  error_title?: string | null;
+  error_details?: string | null;
+  meta_trace_id?: string | null;
   created_at: string;
   contact?: Contact;
 }

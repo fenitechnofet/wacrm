@@ -892,9 +892,12 @@
         "recipients": "Recipients",
         "delivery": "Delivery",
         "read": "Read",
+        "sendingApi": "Sending API",
         "status": "Status",
         "date": "Date"
       },
+      "sendingApiCloud": "Cloud API",
+      "sendingApiMarketing": "Marketing Messages",
       "errorLoad": "Failed to load broadcasts",
       "broadcastInProgress": "Broadcast in progress",
       "retry": "Retry"
@@ -939,6 +942,8 @@
         "read": "Read",
         "error": "Error"
       },
+      "sentColumnHint": "Accepted by the Meta API — not the same as actually delivered to the recipient's device.",
+      "marketingRestrictedBadge": "131049",
       "stats": {
         "totalRecipients": "Total Recipients",
         "sent": "Sent",
@@ -1089,7 +1094,14 @@
         "estimatedReach": "Estimated Reach",
         "language": "Language",
         "confirmTitle": "Confirm Broadcast",
-        "confirmDesc": "You are about to send this broadcast to <b>{count, number}</b> {count, plural, =1 {contact} other {contacts}} using the <b>{template}</b> template. This action cannot be undone."
+        "confirmDesc": "You are about to send this broadcast to <b>{count, number}</b> {count, plural, =1 {contact} other {contacts}} using the <b>{template}</b> template. This action cannot be undone.",
+        "sendingMethod": "Sending Method",
+        "sendingMethodHint": "Choose which Meta API delivers this campaign.",
+        "cloudApi": "Standard Cloud API",
+        "cloudApiHint": "Default. Works for every approved template.",
+        "marketingMessages": "Marketing Messages API",
+        "marketingMessagesHint": "Meta's optimized send path for marketing templates.",
+        "marketingMessagesIneligible": "Requires an onboarded account, an Approved Marketing-category template, and the Marketing Messages feature flag."
       }
     },
     "sending": {

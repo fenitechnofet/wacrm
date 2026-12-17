@@ -131,6 +131,8 @@ interface PlanFixture {
   recipientCount?: number;
   config?: Record<string, unknown> | null;
   templates?: Record<string, unknown>[];
+  /** accounts.feature_flags — only consulted when sending_api is 'marketing_messages'. */
+  account?: Record<string, unknown> | null;
 }
 
 interface PlanWrites {
@@ -170,10 +172,12 @@ function planDb(fx: PlanFixture, writes: PlanWrites = {}): SupabaseClient {
           data: fx.broadcast === undefined ? null : fx.broadcast,
           error: null,
         }),
-        single: async () => ({
-          data: fx.config === undefined ? null : fx.config,
-          error: null,
-        }),
+        single: async () => {
+          if (table === 'accounts') {
+            return { data: fx.account === undefined ? null : fx.account, error: null };
+          }
+          return { data: fx.config === undefined ? null : fx.config, error: null };
+        },
         then: (
           resolve: (r: { data: unknown[]; count?: number; error: null }) => unknown,
         ) => {
@@ -513,5 +517,112 @@ describe('planBroadcastResume', () => {
       'pending',
     );
     expect(plan.templateRow?.language).toBe('en');
+  });
+});
+
+// ============================================================
+// Resume carries the sending API forward, and re-validates
+// eligibility at resume time rather than trusting the original pass
+// (Phase 2.1 §3 — "feature flag and eligibility checks are enforced
+// at execution time").
+// ============================================================
+
+describe('planBroadcastResume — sending API carried forward + re-validated', () => {
+  it('defaults to cloud_api and skips the eligibility check entirely when the broadcast never requested marketing_messages', async () => {
+    const { plan } = await planBroadcastResume(
+      planDb({
+        broadcast: BROADCAST, // no sending_api field — pre-migration row shape
+        config: CONFIG,
+        recipients: [recipient('r1', '+15551234567')],
+        // No `account` fixture provided — if the code queried `accounts`
+        // for a cloud_api plan, this fixture's `single()` would surface
+        // `null` and the test would still pass, so assert the plan
+        // directly rather than relying on that as the only signal.
+      }),
+      'acct-1',
+      'bc-1',
+      'pending',
+    );
+    expect(plan.sendingApi).toBe('cloud_api');
+  });
+
+  it('carries sending_api: marketing_messages forward when every eligibility condition still holds', async () => {
+    const { plan } = await planBroadcastResume(
+      planDb({
+        broadcast: { ...BROADCAST, sending_api: 'marketing_messages' },
+        config: { ...CONFIG, marketing_messages_onboarding_status: 'ONBOARDED' },
+        account: { feature_flags: ['marketing_messages_api'] },
+        recipients: [recipient('r1', '+15551234567')],
+        templates: [
+          {
+            id: 'tpl-1',
+            user_id: 'u-1',
+            name: 'order_update',
+            category: 'Marketing',
+            status: 'Approved',
+            language: 'en_US',
+            body_text: 'Hi {{1}}',
+          },
+        ],
+      }),
+      'acct-1',
+      'bc-1',
+      'pending',
+    );
+    expect(plan.sendingApi).toBe('marketing_messages');
+  });
+
+  it('refuses to resume when the account feature flag was disabled after the original send', async () => {
+    await expect(
+      planBroadcastResume(
+        planDb({
+          broadcast: { ...BROADCAST, sending_api: 'marketing_messages' },
+          config: { ...CONFIG, marketing_messages_onboarding_status: 'ONBOARDED' },
+          account: { feature_flags: [] }, // flag turned off since the original pass
+          recipients: [recipient('r1', '+15551234567')],
+          templates: [
+            {
+              id: 'tpl-1',
+              user_id: 'u-1',
+              name: 'order_update',
+              category: 'Marketing',
+              status: 'Approved',
+              language: 'en_US',
+              body_text: 'Hi {{1}}',
+            },
+          ],
+        }),
+        'acct-1',
+        'bc-1',
+        'pending',
+      ),
+    ).rejects.toMatchObject({ code: 'marketing_messages_ineligible', status: 400 });
+  });
+
+  it('refuses to resume when Meta onboarding status is no longer ONBOARDED', async () => {
+    await expect(
+      planBroadcastResume(
+        planDb({
+          broadcast: { ...BROADCAST, sending_api: 'marketing_messages' },
+          config: { ...CONFIG, marketing_messages_onboarding_status: null },
+          account: { feature_flags: ['marketing_messages_api'] },
+          recipients: [recipient('r1', '+15551234567')],
+          templates: [
+            {
+              id: 'tpl-1',
+              user_id: 'u-1',
+              name: 'order_update',
+              category: 'Marketing',
+              status: 'Approved',
+              language: 'en_US',
+              body_text: 'Hi {{1}}',
+            },
+          ],
+        }),
+        'acct-1',
+        'bc-1',
+        'pending',
+      ),
+    ).rejects.toBeInstanceOf(BroadcastError);
   });
 });

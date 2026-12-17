@@ -163,6 +163,144 @@ BEGIN
     RAISE EXCEPTION 'anon can execute dashboard_overview — migration 059 grants are wrong';
   END IF;
 
+  -- ============================================================
+  -- 067_marketing_messages_api
+  -- ============================================================
+
+  -- New columns + their defaults (§1-4 of the migration). A missing
+  -- default here is the quiet failure mode: every existing INSERT
+  -- that doesn't name these columns would start failing NOT NULL
+  -- instead of silently defaulting to 'cloud_api'.
+  IF NOT EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = 'public' AND table_name = 'accounts'
+      AND column_name = 'feature_flags' AND data_type = 'ARRAY'
+  ) THEN
+    RAISE EXCEPTION 'accounts.feature_flags is missing — migration 067 did not apply';
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = 'public' AND table_name = 'whatsapp_config'
+      AND column_name = 'marketing_messages_onboarding_status'
+  ) THEN
+    RAISE EXCEPTION 'whatsapp_config.marketing_messages_onboarding_status is missing — migration 067 did not apply';
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = 'public' AND table_name = 'broadcasts'
+      AND column_name = 'sending_api' AND column_default LIKE '%cloud_api%'
+  ) THEN
+    RAISE EXCEPTION 'broadcasts.sending_api is missing its cloud_api default — migration 067 did not apply';
+  END IF;
+
+  IF (
+    SELECT COUNT(*) FROM information_schema.columns
+    WHERE table_schema = 'public' AND table_name = 'broadcast_recipients'
+      AND column_name IN ('sending_api', 'error_code', 'error_subcode', 'error_title', 'error_details', 'meta_trace_id')
+  ) <> 6 THEN
+    RAISE EXCEPTION
+      'broadcast_recipients is missing one of sending_api/error_code/error_subcode/error_title/error_details/meta_trace_id — migration 067 did not apply';
+  END IF;
+
+  -- Existing rows get the default, not NULL — an UPDATE without a
+  -- WHERE would otherwise silently violate the NOT NULL + CHECK that
+  -- gates every write to this column.
+  IF EXISTS (
+    SELECT 1 FROM broadcasts WHERE sending_api IS NULL
+    UNION ALL
+    SELECT 1 FROM broadcast_recipients WHERE sending_api IS NULL
+  ) THEN
+    RAISE EXCEPTION 'a broadcasts/broadcast_recipients row has a NULL sending_api — the 067 backfill default did not apply';
+  END IF;
+
+  -- Exactly one signature of create_broadcast_with_recipients must
+  -- exist. Two overloads coexisting is precisely what makes PostgREST
+  -- unable to pick a candidate function — the same failure class
+  -- #70 above already guards for migration 049's removed overload.
+  IF to_regprocedure(
+       'public.create_broadcast_with_recipients(uuid,uuid,text,text,text,integer,uuid[],jsonb)'
+     ) IS NOT NULL THEN
+    RAISE EXCEPTION
+      'the pre-067 8-argument create_broadcast_with_recipients still exists alongside the new one — ambiguous overload risk';
+  END IF;
+  IF to_regprocedure(
+       'public.create_broadcast_with_recipients(uuid,uuid,text,text,text,integer,uuid[],jsonb,text)'
+     ) IS NULL THEN
+    RAISE EXCEPTION
+      'create_broadcast_with_recipients(...,text) is missing — migration 067 did not apply';
+  END IF;
+
+  -- The new p_sending_api parameter must carry a default so every
+  -- existing caller that omits it (named-parameter RPC calls, which
+  -- PostgREST uses) keeps working unchanged.
+  IF (
+    SELECT pronargs - pronargdefaults
+    FROM pg_proc
+    WHERE oid = 'public.create_broadcast_with_recipients(uuid,uuid,text,text,text,integer,uuid[],jsonb,text)'::regprocedure
+  ) <> 8 THEN
+    RAISE EXCEPTION
+      'create_broadcast_with_recipients''s 9th parameter is not optional — old RPC callers without p_sending_api would break';
+  END IF;
+
+  -- Grants mirror every other SECURITY DEFINER RPC in this file: only
+  -- service_role, never anon/authenticated directly.
+  IF has_function_privilege(
+       'anon',
+       'public.create_broadcast_with_recipients(uuid,uuid,text,text,text,integer,uuid[],jsonb,text)'::regprocedure,
+       'EXECUTE'
+     )
+     OR has_function_privilege(
+       'authenticated',
+       'public.create_broadcast_with_recipients(uuid,uuid,text,text,text,integer,uuid[],jsonb,text)'::regprocedure,
+       'EXECUTE'
+     )
+     OR NOT has_function_privilege(
+       'service_role',
+       'public.create_broadcast_with_recipients(uuid,uuid,text,text,text,integer,uuid[],jsonb,text)'::regprocedure,
+       'EXECUTE'
+     )
+  THEN
+    RAISE EXCEPTION
+      'create_broadcast_with_recipients grants are wrong — migration 067 did not apply them correctly';
+  END IF;
+
+  -- Account isolation: the admin-only UPDATE policy on accounts
+  -- (which gates writes to the new feature_flags column) must still
+  -- be present and still scoped through is_account_member — 067 adds
+  -- no new write path to this column and must not have weakened the
+  -- existing one.
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_policies
+    WHERE schemaname = 'public' AND tablename = 'accounts'
+      AND policyname = 'accounts_update'
+      AND cmd = 'UPDATE'
+      AND qual LIKE '%is_account_member%'
+  ) THEN
+    RAISE EXCEPTION
+      'accounts_update policy is missing or no longer scoped by is_account_member — feature_flags would be writable by any member, not just admins';
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_policies
+    WHERE schemaname = 'public' AND tablename = 'accounts' AND policyname = 'accounts_select'
+  ) THEN
+    RAISE EXCEPTION 'accounts_select policy is missing — account isolation regressed';
+  END IF;
+
+  -- The aggregate-count trigger (003/005) must still be the thing
+  -- deriving broadcasts.sent_count/delivered_count/etc. — 067 adds a
+  -- sending_api column to broadcast_recipients but must never have
+  -- touched this trigger or the counts it owns.
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_trigger
+    WHERE tgname = 'broadcast_recipients_aggregate'
+      AND tgrelid = 'public.broadcast_recipients'::regclass
+  ) THEN
+    RAISE EXCEPTION
+      'broadcast_recipients_aggregate trigger is missing — migration 067 broke the campaign count trigger from 003/005';
+  END IF;
+
   RAISE NOTICE 'schema verification passed';
 END
 $$;

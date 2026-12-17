@@ -39,6 +39,8 @@ export type VariableMapping =
   | { type: 'field'; value: string }
   | { type: 'custom_field'; value: string };
 
+export type SendingApi = 'cloud_api' | 'marketing_messages';
+
 interface BroadcastPayload {
   name: string;
   template: MessageTemplate;
@@ -51,6 +53,14 @@ interface BroadcastPayload {
    * falls back to the template's stored URL only when this is empty.
    */
   headerMediaUrl?: string;
+  /**
+   * Which Meta API this campaign sends through. Defaults to
+   * 'cloud_api' — existing callers that don't pass this are
+   * unaffected. Stored on the broadcast + every recipient row, and
+   * re-validated server-side on every batch call (not trusted from
+   * this one value for the whole campaign).
+   */
+  sendingApi?: SendingApi;
 }
 
 export type BroadcastSendInterruption = 'lease_lost' | 'lease_error';
@@ -107,6 +117,11 @@ interface BroadcastApiResult {
   status: 'sent' | 'failed';
   whatsapp_message_id?: string;
   error?: string;
+  error_code?: number | null;
+  error_subcode?: number | null;
+  error_title?: string | null;
+  error_details?: string | null;
+  meta_trace_id?: string | null;
 }
 
 /** contactId → (customFieldId → value). */
@@ -330,6 +345,7 @@ export function useBroadcastSending(): UseBroadcastSendingReturn {
 
       // ── Step 2: Create broadcast row ──────────────────────────────
       setProgress(10);
+      const sendingApi: SendingApi = payload.sendingApi ?? 'cloud_api';
       const { data: broadcast, error: broadcastError } = await supabase
         .from('broadcasts')
         .insert({
@@ -352,6 +368,7 @@ export function useBroadcastSending(): UseBroadcastSendingReturn {
           read_count: 0,
           replied_count: 0,
           failed_count: 0,
+          sending_api: sendingApi,
         })
         .select()
         .single();
@@ -392,6 +409,7 @@ export function useBroadcastSending(): UseBroadcastSendingReturn {
         contact_id: contact.id,
         status: 'pending' as const,
         template_params: paramsByContact.get(contact.id) ?? [],
+        sending_api: sendingApi,
       }));
 
       for (let i = 0; i < recipientRows.length; i += INSERT_BATCH_SIZE) {
@@ -501,6 +519,7 @@ export function useBroadcastSending(): UseBroadcastSendingReturn {
                 recipients: apiRecipients,
                 template_name: payload.template.name,
                 template_language: payload.template.language ?? 'en_US',
+                sending_api: sendingApi,
               }),
             });
 
@@ -547,6 +566,11 @@ export function useBroadcastSending(): UseBroadcastSendingReturn {
                   sent_at: new Date().toISOString(),
                   whatsapp_message_id: result.whatsapp_message_id ?? null,
                   error_message: null,
+                  error_code: null,
+                  error_subcode: null,
+                  error_title: null,
+                  error_details: null,
+                  meta_trace_id: null,
                 })
                 .eq('id', recipient.id);
             } else {
@@ -556,6 +580,11 @@ export function useBroadcastSending(): UseBroadcastSendingReturn {
                 .update({
                   status: 'failed',
                   error_message: result.error ?? t('unknownError'),
+                  error_code: result.error_code ?? null,
+                  error_subcode: result.error_subcode ?? null,
+                  error_title: result.error_title ?? null,
+                  error_details: result.error_details ?? null,
+                  meta_trace_id: result.meta_trace_id ?? null,
                 })
                 .eq('id', recipient.id);
             }

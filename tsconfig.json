@@ -31,5 +31,19 @@
     ".next/dev/types/**/*.ts",
     "**/*.mts"
   ],
-  "exclude": ["node_modules"]
+  "exclude": [
+    "node_modules",
+    // wacrm-mcp (published separately to npm as a standalone MCP
+    // server, see mcp-server/package.json) is its own TypeScript
+    // project with its own tsconfig.json, build/typecheck scripts,
+    // and dependencies. The root tsconfig's unscoped **/*.ts include
+    // was sweeping its sources into this app's typecheck without its
+    // deps ever being installed here (CI's `npm ci` only installs the
+    // root package) — every `npm run typecheck` / `next build` failed
+    // on @modelcontextprotocol/sdk resolution errors that have nothing
+    // to do with this app. Excluding it here does not relax any check:
+    // `cd mcp-server && npm run typecheck` still enforces full strict
+    // mode against mcp-server's own tsconfig.
+    "mcp-server"
+  ]
 }

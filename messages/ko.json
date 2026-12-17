@@ -892,9 +892,12 @@
         "recipients": "수신자",
         "delivery": "전달",
         "read": "읽음",
+        "sendingApi": "전송 API",
         "status": "상태",
         "date": "날짜"
       },
+      "sendingApiCloud": "Cloud API",
+      "sendingApiMarketing": "마케팅 메시지",
       "errorLoad": "브로드캐스트를 불러오지 못했습니다",
       "broadcastInProgress": "브로드캐스트 진행 중",
       "retry": "다시 시도"
@@ -939,6 +942,8 @@
         "read": "읽음",
         "error": "오류"
       },
+      "sentColumnHint": "Meta API가 접수함 — 실제로 수신자 기기에 전달된 것과는 다릅니다.",
+      "marketingRestrictedBadge": "131049",
       "stats": {
         "totalRecipients": "전체 수신자",
         "sent": "전송됨",
@@ -1089,7 +1094,14 @@
         "estimatedReach": "예상 도달 수",
         "language": "언어",
         "confirmTitle": "브로드캐스트 확인",
-        "confirmDesc": "<b>{template}</b> 템플릿으로 연락처 <b>{count, number}</b>명에게 이 브로드캐스트를 보내려고 합니다. 이 작업은 되돌릴 수 없습니다."
+        "confirmDesc": "<b>{template}</b> 템플릿으로 연락처 <b>{count, number}</b>명에게 이 브로드캐스트를 보내려고 합니다. 이 작업은 되돌릴 수 없습니다.",
+        "sendingMethod": "전송 방식",
+        "sendingMethodHint": "이 캠페인을 전달할 Meta API를 선택하세요.",
+        "cloudApi": "표준 Cloud API",
+        "cloudApiHint": "기본값. 승인된 모든 템플릿에서 작동합니다.",
+        "marketingMessages": "마케팅 메시지 API",
+        "marketingMessagesHint": "마케팅 템플릿을 위한 Meta의 최적화된 전송 경로입니다.",
+        "marketingMessagesIneligible": "온보딩된 계정, 승인된 마케팅 카테고리 템플릿, 마케팅 메시지 기능 플래그가 필요합니다."
       }
     },
     "sending": {

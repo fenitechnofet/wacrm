@@ -892,9 +892,12 @@
         "recipients": "Destinatários",
         "delivery": "Entrega",
         "read": "Lidas",
+        "sendingApi": "API de envio",
         "status": "Status",
         "date": "Data"
       },
+      "sendingApiCloud": "API Cloud",
+      "sendingApiMarketing": "Mensagens de Marketing",
       "errorLoad": "Falha ao carregar os disparos",
       "broadcastInProgress": "Disparo em andamento",
       "retry": "Tentar novamente"
@@ -939,6 +942,8 @@
         "read": "Lida",
         "error": "Erro"
       },
+      "sentColumnHint": "Aceita pela API da Meta — não é o mesmo que realmente entregue ao dispositivo do destinatário.",
+      "marketingRestrictedBadge": "131049",
       "stats": {
         "totalRecipients": "Total de destinatários",
         "sent": "Enviadas",
@@ -1089,7 +1094,14 @@
         "estimatedReach": "Alcance estimado",
         "language": "Idioma",
         "confirmTitle": "Confirmar disparo",
-        "confirmDesc": "Você está prestes a enviar este disparo para <b>{count, number}</b> {count, plural, =1 {contato} other {contatos}} usando o modelo <b>{template}</b>. Esta ação não pode ser desfeita."
+        "confirmDesc": "Você está prestes a enviar este disparo para <b>{count, number}</b> {count, plural, =1 {contato} other {contatos}} usando o modelo <b>{template}</b>. Esta ação não pode ser desfeita.",
+        "sendingMethod": "Método de envio",
+        "sendingMethodHint": "Escolha qual API da Meta entrega esta campanha.",
+        "cloudApi": "API Cloud padrão",
+        "cloudApiHint": "Padrão. Funciona com qualquer modelo aprovado.",
+        "marketingMessages": "API de Mensagens de Marketing",
+        "marketingMessagesHint": "Caminho de envio otimizado da Meta para modelos de marketing.",
+        "marketingMessagesIneligible": "Requer uma conta integrada, um modelo de categoria Marketing aprovado e a flag de Mensagens de Marketing ativada."
       }
     },
     "sending": {
