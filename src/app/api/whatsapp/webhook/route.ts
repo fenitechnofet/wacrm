@@ -876,6 +876,9 @@ async function processMessage(
         },
       })
   const contentConsumed = flowConsumed || automationConsumed
+  console.info(
+    `[ai auto-reply] conv=${conversation.id} consumption check: flowConsumed=${flowConsumed} automationConsumed=${automationConsumed}`,
+  )
 
   const automationTriggers: (
     | 'new_contact_created'
@@ -932,7 +935,12 @@ async function processMessage(
   // the account has enabled it. Awaited inside `after()` (same reason as
   // the webhook dispatch below); `dispatchInboundToAiReply` owns its
   // eligibility gates + try/catch and never throws.
-  if (!contentConsumed && !interactiveReplyId && inboundText.trim()) {
+  const aiReplyEligibleForDispatch =
+    !contentConsumed && !interactiveReplyId && inboundText.trim().length > 0
+  console.info(
+    `[ai auto-reply] conv=${conversation.id} dispatch ${aiReplyEligibleForDispatch ? 'invoked' : 'skipped'} (contentConsumed=${contentConsumed}, interactiveReply=${Boolean(interactiveReplyId)}, hasText=${inboundText.trim().length > 0})`,
+  )
+  if (aiReplyEligibleForDispatch) {
     await dispatchInboundToAiReply({
       accountId,
       conversationId: conversation.id,

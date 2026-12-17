@@ -13,6 +13,7 @@ import {
 } from '@/lib/flows/meta-send'
 import { sendTypingIndicator } from '@/lib/whatsapp/meta-api'
 import { checkRateLimit, RATE_LIMITS } from '@/lib/rate-limit'
+import type { AiUsage } from './types'
 
 interface DispatchArgs {
   /** Tenancy key — drives config, contact, and whatsapp_config lookups. */
@@ -58,11 +59,22 @@ export async function dispatchInboundToAiReply(
     inboundMessageId,
   } = args
 
+  const log = (msg: string) =>
+    console.info(`[ai auto-reply] conv=${conversationId} ${msg}`)
+
+  log('inbound evaluated for auto-reply')
+
   try {
     const db = supabaseAdmin()
 
     const config = await loadAiConfig(db, accountId)
-    if (!config || !config.autoReplyEnabled) return
+    if (!config || !config.autoReplyEnabled) {
+      log(
+        `early return: ${!config ? 'no ai config for account' : 'auto_reply_enabled is false'}`,
+      )
+      return
+    }
+    log('ai config loaded: auto-reply enabled')
 
     // Deterministic, user-configured responders win over the LLM — the
     // caller already excludes messages a Flow consumed. Message-level
@@ -79,22 +91,43 @@ export async function dispatchInboundToAiReply(
       .eq('is_active', true)
       .in('trigger_type', ['new_message_received', 'keyword_match'])
       .limit(1)
-    if (autoResponders && autoResponders.length > 0) return
+    if (autoResponders && autoResponders.length > 0) {
+      log('early return: account has an active message-level automation (standing down)')
+      return
+    }
 
     const { data: conv, error: convErr } = await db
       .from('conversations')
       .select('assigned_agent_id, ai_autoreply_disabled, ai_reply_count')
       .eq('id', conversationId)
       .maybeSingle()
-    if (convErr || !conv) return
-    if (conv.assigned_agent_id) return // a human owns this thread
-    if (conv.ai_autoreply_disabled) return // handed off / turned off here
+    if (convErr || !conv) {
+      log(`early return: conversation lookup failed (${convErr ? 'db error' : 'not found'})`)
+      return
+    }
+    if (conv.assigned_agent_id) {
+      log('early return: conversation has an assigned agent')
+      return // a human owns this thread
+    }
+    if (conv.ai_autoreply_disabled) {
+      log('early return: ai_autoreply_disabled is true for this conversation')
+      return // handed off / turned off here
+    }
     // Cheap early-out; the authoritative cap check is the atomic claim
     // below (this read can race a concurrent inbound).
-    if (conv.ai_reply_count >= config.autoReplyMaxPerConversation) return
+    if (conv.ai_reply_count >= config.autoReplyMaxPerConversation) {
+      log(
+        `early return: reply cap reached (ai_reply_count=${conv.ai_reply_count}, max=${config.autoReplyMaxPerConversation})`,
+      )
+      return
+    }
 
     const messages = await buildConversationContext(db, conversationId)
-    if (messages.length === 0) return
+    log(`conversation context prepared: ${messages.length} message(s)`)
+    if (messages.length === 0) {
+      log('early return: no text messages to build context from')
+      return
+    }
 
     // Account-wide throttle on the shared BYO key. The per-conversation
     // cap bounds one thread; this bounds a burst across many threads (a
@@ -136,11 +169,22 @@ export async function dispatchInboundToAiReply(
       knowledge,
     })
 
-    const { text, handoff, usage } = await generateReply({
-      config,
-      systemPrompt,
-      messages,
-    })
+    let text: string
+    let handoff: boolean
+    let usage: AiUsage | null
+    try {
+      ;({ text, handoff, usage } = await generateReply({
+        config,
+        systemPrompt,
+        messages,
+      }))
+      log(
+        `ai provider request succeeded (provider=${config.provider}, model=${config.model}, handoff=${handoff}, hasText=${Boolean(text)})`,
+      )
+    } catch (err) {
+      log(`ai provider request failed (provider=${config.provider}, model=${config.model})`)
+      throw err
+    }
 
     // Record token spend on the account's BYO key. Fire-and-forget so it
     // never adds latency to the customer-facing send: `logAiUsage`
@@ -164,6 +208,9 @@ export async function dispatchInboundToAiReply(
       // and (c) leave a short internal note so whoever picks it up has
       // context. Assigning fires the `on_conversation_assigned` trigger,
       // which notifies the agent.
+      log(
+        `early return: ${handoff ? 'model returned the handoff sentinel' : 'model returned no text'} — disabling auto-reply on this conversation`,
+      )
       const summary = buildHandoffSummary({
         messages,
         replyCount: conv.ai_reply_count ?? 0,
@@ -188,6 +235,7 @@ export async function dispatchInboundToAiReply(
       inboundMessageId &&
       (await hasNewerInbound(db, conversationId, inboundMessageId))
     ) {
+      log('early return: a newer inbound message arrived while generating this reply')
       return
     }
 
@@ -211,16 +259,26 @@ export async function dispatchInboundToAiReply(
       console.error('[ai auto-reply] claim_ai_reply_slot failed:', claimErr)
       return
     }
-    if (claimed !== true) return
+    if (claimed !== true) {
+      log('early return: reply slot claim lost the race (cap reached concurrently)')
+      return
+    }
+    log('reply slot claimed')
 
-    await engineSendText({
-      accountId,
-      userId: configOwnerUserId,
-      conversationId,
-      contactId,
-      text,
-      aiGenerated: true,
-    })
+    try {
+      await engineSendText({
+        accountId,
+        userId: configOwnerUserId,
+        conversationId,
+        contactId,
+        text,
+        aiGenerated: true,
+      })
+      log('whatsapp send succeeded')
+    } catch (err) {
+      log('whatsapp send failed')
+      throw err
+    }
   } catch (err) {
     console.error('[ai auto-reply] dispatch failed:', err)
   }
