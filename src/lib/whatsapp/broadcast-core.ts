@@ -211,11 +211,23 @@ export async function createBroadcast(
   // a direct public-API call, or the flag being flipped off between
   // page load and submit must all land here, not slip through.
   if (sendingApi === 'marketing_messages') {
-    const { data: account } = await db
+    const { data: account, error: accountError } = await db
       .from('accounts')
       .select('feature_flags')
       .eq('id', accountId)
       .single();
+    // A failed fetch here must never be read as "flag absent" — that
+    // silently collapses into the same 'feature_disabled' rejection an
+    // account that is genuinely not enabled would get, hiding a real
+    // infra failure behind a misleading eligibility message.
+    if (accountError) {
+      console.error('[broadcast-core] account feature_flags fetch error:', accountError);
+      throw new BroadcastError(
+        'internal',
+        'Could not verify Marketing Messages eligibility — account lookup failed.',
+        500
+      );
+    }
     const { eligible, reason } = evaluateMarketingMessagesEligibility({
       featureEnabled: Boolean(account?.feature_flags?.includes('marketing_messages_api')),
       onboardingStatus: config.marketing_messages_onboarding_status ?? null,
@@ -373,7 +385,7 @@ async function isMarketingMessagesStillEligible(
   db: SupabaseClient,
   plan: BroadcastPlan,
 ): Promise<boolean> {
-  const [{ data: account }, { data: config }] = await Promise.all([
+  const [{ data: account, error: accountError }, { data: config }] = await Promise.all([
     db.from('accounts').select('feature_flags').eq('id', plan.accountId).single(),
     db
       .from('whatsapp_config')
@@ -381,6 +393,13 @@ async function isMarketingMessagesStillEligible(
       .eq('account_id', plan.accountId)
       .single(),
   ]);
+  // Same rule as createBroadcast: a failed fetch is not "flag absent".
+  // Log it loudly but don't let a transient lookup failure trip the
+  // sticky mid-run stop for the rest of this delivery pass.
+  if (accountError) {
+    console.error('[broadcast-core] account feature_flags fetch error:', accountError);
+    return true;
+  }
   const { eligible } = evaluateMarketingMessagesEligibility({
     featureEnabled: Boolean(account?.feature_flags?.includes('marketing_messages_api')),
     onboardingStatus: config?.marketing_messages_onboarding_status ?? null,

@@ -496,6 +496,91 @@ describe('deliverBroadcast — feature flag disabled mid-run (marketing_messages
     expect(recipientUpdates.find((u) => u.id === 'r-3')?.patch.status).toBe('failed');
   });
 
+  it('delivers to every recipient when the account is enabled and onboarded (regression: a transient accounts-table fetch error must never be read as the flag being off)', async () => {
+    vi.mocked(sendMarketingMessage).mockResolvedValue({ messageId: 'wamid.ok' });
+    const { db, recipientUpdates } = deliveryDb({
+      featureFlags: ['marketing_messages_api'],
+      onboardingStatus: 'ONBOARDED',
+    });
+    await deliverBroadcast(
+      db,
+      basePlan({
+        sendingApi: 'marketing_messages',
+        planned: [
+          { recipientRowId: 'r-1', phone: '14155550123', params: [] },
+          { recipientRowId: 'r-2', phone: '14155550124', params: [] },
+        ],
+      }),
+    );
+    expect(sendMarketingMessage).toHaveBeenCalledTimes(2);
+    expect(sendTemplateMessage).not.toHaveBeenCalled();
+    for (const u of recipientUpdates) {
+      expect(u.patch.status).toBe('sent');
+    }
+  });
+
+  it('does not stop the campaign when the accounts-table lookup itself errors (distinct from the flag genuinely being off)', async () => {
+    vi.mocked(sendMarketingMessage).mockResolvedValue({ messageId: 'wamid.ok' });
+    const recipientUpdates: { id: string; patch: Record<string, unknown> }[] = [];
+    const db = {
+      from(table: string) {
+        if (table === 'broadcast_recipients') {
+          const chain: Record<string, unknown> = {
+            select: () => chain,
+            eq: (col: string) =>
+              col === 'status' ? Promise.resolve({ count: 0, error: null }) : chain,
+            then: (resolve: (r: { count: number; error: null }) => unknown) =>
+              resolve({ count: 1, error: null }),
+            update: (patch: Record<string, unknown>) => ({
+              eq: (_col: string, id: string) => {
+                recipientUpdates.push({ id, patch });
+                return Promise.resolve({ data: null, error: null });
+              },
+            }),
+          };
+          return chain;
+        }
+        if (table === 'broadcasts') {
+          return { update: () => ({ eq: () => Promise.resolve({ data: null, error: null }) }) };
+        }
+        if (table === 'accounts') {
+          // Simulates a transient fetch failure (timeout, stale
+          // PostgREST schema cache, etc.) — `data` comes back null
+          // alongside a non-null `error`, the real-world shape that
+          // let `Boolean(account?.feature_flags?.includes(...))`
+          // silently collapse to false and misreport an enabled
+          // account as 'feature_disabled'.
+          return {
+            select: () => ({
+              eq: () => ({
+                single: () =>
+                  Promise.resolve({ data: null, error: { message: 'fetch failed' } }),
+              }),
+            }),
+          };
+        }
+        if (table === 'whatsapp_config') {
+          return {
+            select: () => ({
+              eq: () => ({
+                single: () =>
+                  Promise.resolve({
+                    data: { marketing_messages_onboarding_status: 'ONBOARDED' },
+                    error: null,
+                  }),
+              }),
+            }),
+          };
+        }
+        throw new Error(`unexpected table: ${table}`);
+      },
+    } as unknown as SupabaseClient;
+
+    await deliverBroadcast(db, basePlan({ sendingApi: 'marketing_messages' }));
+    expect(sendMarketingMessage).toHaveBeenCalledTimes(1);
+    expect(recipientUpdates[0].patch.status).toBe('sent');
+  });
+
   it('does not run the eligibility re-check at all for a cloud_api plan', async () => {
     vi.mocked(sendTemplateMessage).mockResolvedValue({ messageId: 'wamid.1' });
     // deliveryDb() with no 'accounts'/'whatsapp_config' handling would

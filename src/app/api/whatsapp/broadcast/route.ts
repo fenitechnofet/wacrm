@@ -186,11 +186,21 @@ export async function POST(request: Request) {
     // bypassing the UI, or the flag/onboarding state changing mid-
     // campaign, must still be caught here.
     if (sendingApi === 'marketing_messages') {
-      const { data: account } = await supabaseAdmin()
+      const { data: account, error: accountError } = await supabaseAdmin()
         .from('accounts')
         .select('feature_flags')
         .eq('id', accountId)
         .single()
+      // A failed fetch must not be read as "flag absent" — that would
+      // silently collapse into the same feature_disabled rejection a
+      // genuinely ineligible account gets, hiding a real lookup failure.
+      if (accountError) {
+        console.error('[broadcast route] account feature_flags fetch error:', accountError)
+        return NextResponse.json(
+          { error: 'Could not verify Marketing Messages eligibility — account lookup failed.' },
+          { status: 500 },
+        )
+      }
       const { eligible, reason } = evaluateMarketingMessagesEligibility({
         featureEnabled: Boolean(account?.feature_flags?.includes('marketing_messages_api')),
         onboardingStatus: config.marketing_messages_onboarding_status ?? null,

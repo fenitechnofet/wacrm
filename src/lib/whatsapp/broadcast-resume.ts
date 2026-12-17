@@ -262,11 +262,21 @@ export async function planBroadcastResume(
   // the account flag or the WABA's onboarding status may have changed
   // in the time between the original pass and this resume.
   if (sendingApi === 'marketing_messages') {
-    const { data: account } = await db
+    const { data: account, error: accountError } = await db
       .from('accounts')
       .select('feature_flags')
       .eq('id', accountId)
       .single();
+    // A failed fetch must not be read as "flag absent" — see the same
+    // guard in createBroadcast (broadcast-core.ts).
+    if (accountError) {
+      console.error('[broadcast-resume] account feature_flags fetch error:', accountError);
+      throw new BroadcastError(
+        'internal',
+        'Could not verify Marketing Messages eligibility — account lookup failed.',
+        500
+      );
+    }
     const { eligible, reason } = evaluateMarketingMessagesEligibility({
       featureEnabled: Boolean(account?.feature_flags?.includes('marketing_messages_api')),
       onboardingStatus: config.marketing_messages_onboarding_status ?? null,
