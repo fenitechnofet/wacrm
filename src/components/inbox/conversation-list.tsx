@@ -108,6 +108,15 @@ export function ConversationList({
       const { data, error } = await supabase
         .from("conversations")
         .select(CONVERSATION_SELECT)
+        // Every conversation that has ever had a visible send or reply
+        // gets `last_message_at` stamped (the inbound webhook's
+        // bump_conversation_on_inbound, or any outbound send). A row
+        // that's still NULL exists ONLY because a broadcast was sent to
+        // a contact with no prior conversation — hide it from the
+        // active Inbox until the recipient actually replies, so a
+        // bulk campaign doesn't bury real conversations under hundreds
+        // of threads nobody answered.
+        .not("last_message_at", "is", null)
         .order("last_message_at", { ascending: false });
 
       if (cancelled) return;

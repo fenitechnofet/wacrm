@@ -3,12 +3,13 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { buildConversationContext } from './context'
 
 /** Minimal fake matching the query chain in buildConversationContext:
- *  from().select().eq().eq().order().limit() → { data, error }. */
+ *  from().select().eq().in().order().limit() → { data, error }. */
 function fakeDb(rows: unknown[]): SupabaseClient {
   const chain = {
     from: () => chain,
     select: () => chain,
     eq: () => chain,
+    in: () => chain,
     order: () => chain,
     limit: () => Promise.resolve({ data: rows, error: null }),
   }
@@ -49,5 +50,38 @@ describe('buildConversationContext', () => {
       'conv-1',
     )
     expect(out).toEqual([{ role: 'user', content: 'real' }])
+  })
+
+  it('includes a broadcast template message as context ahead of the reply (regression: the AI must know what the customer is responding to)', async () => {
+    // DB order is newest-first; the broadcast template was sent before
+    // the customer's reply.
+    const out = await buildConversationContext(
+      fakeDb([
+        { sender_type: 'customer', content_text: 'yes please' },
+        { sender_type: 'agent', content_text: 'Hi Jane, 20% off this week only!' },
+      ]),
+      'conv-1',
+    )
+    expect(out).toEqual([
+      { role: 'assistant', content: 'Hi Jane, 20% off this week only!' },
+      { role: 'user', content: 'yes please' },
+    ])
+  })
+
+  it('queries content_type in (text, template, interactive) — not text-only', async () => {
+    let capturedTypes: unknown = null
+    const chain = {
+      from: () => chain,
+      select: () => chain,
+      eq: () => chain,
+      in: (_col: string, vals: unknown) => {
+        capturedTypes = vals
+        return chain
+      },
+      order: () => chain,
+      limit: () => Promise.resolve({ data: [], error: null }),
+    }
+    await buildConversationContext(chain as unknown as SupabaseClient, 'conv-1')
+    expect(capturedTypes).toEqual(['text', 'template', 'interactive'])
   })
 })

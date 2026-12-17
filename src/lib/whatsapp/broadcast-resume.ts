@@ -28,6 +28,7 @@ import {
   evaluateMarketingMessagesEligibility,
   marketingMessagesIneligibleMessage,
 } from '@/lib/whatsapp/marketing-messages-eligibility';
+import { resolveAuditUserId, ContactError } from '@/lib/api/v1/contacts';
 
 /** Which recipients a resume pass picks up. */
 export type ResumeScope = 'pending' | 'failed' | 'all';
@@ -119,6 +120,7 @@ export interface ResumePlan {
 
 interface RecipientRow {
   id: string;
+  contact_id: string;
   template_params: unknown;
   contact: { phone?: string | null } | { phone?: string | null }[] | null;
 }
@@ -175,7 +177,7 @@ export async function planBroadcastResume(
       error: recError,
     } = await db
       .from('broadcast_recipients')
-      .select('id, template_params, contact:contacts(phone)', { count: 'exact' })
+      .select('id, contact_id, template_params, contact:contacts(phone)', { count: 'exact' })
       .eq('broadcast_id', broadcastId)
       .in('status', statuses)
       // Oldest first, so repeated capped passes chew through the backlog
@@ -292,6 +294,19 @@ export async function planBroadcastResume(
     }
   }
 
+  // Same account-wide default the public API's `createBroadcast` call
+  // used for the original pass (see `resolveAuditUserId`) — stamped on
+  // any conversation created for a recipient who doesn't have one yet.
+  let auditUserId: string;
+  try {
+    auditUserId = await resolveAuditUserId(db, accountId);
+  } catch (err) {
+    if (err instanceof ContactError) {
+      throw new BroadcastError('internal', err.message, err.status);
+    }
+    throw err;
+  }
+
   const plan: BroadcastPlan = {
     broadcastId,
     accountId,
@@ -302,6 +317,7 @@ export async function planBroadcastResume(
     templateRow: resolvedTemplate.row,
     planned: slice.map((row) => ({
       recipientRowId: row.id,
+      contactId: row.contact_id,
       phone: sanitizePhoneForMeta(contactPhone(row) ?? ''),
       params: Array.isArray(row.template_params)
         ? row.template_params.filter((p): p is string => typeof p === 'string')
@@ -309,6 +325,7 @@ export async function planBroadcastResume(
     })),
     rejected: 0,
     sendingApi,
+    auditUserId,
   };
 
   return { plan, remaining, unsendable: unsendable.length };

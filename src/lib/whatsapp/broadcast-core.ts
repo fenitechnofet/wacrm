@@ -36,6 +36,7 @@ import {
   evaluateMarketingMessagesEligibility,
   marketingMessagesIneligibleMessage,
 } from '@/lib/whatsapp/marketing-messages-eligibility';
+import { recordBroadcastMessage } from '@/lib/whatsapp/broadcast-message-log';
 
 export type SendingApi = 'cloud_api' | 'marketing_messages';
 
@@ -117,6 +118,7 @@ interface PlannedRecipient {
   recipientRowId: string;
   phone: string;
   params: string[];
+  contactId: string;
 }
 
 export interface BroadcastPlan {
@@ -132,6 +134,12 @@ export interface BroadcastPlan {
   rejected: number;
   /** Which Meta API this plan sends through. Fixed at creation time. */
   sendingApi: SendingApi;
+  /**
+   * Owner stamped on a conversation created for a recipient with no
+   * existing one — same convention as the inbound webhook's
+   * `configOwnerUserId` / the public send API's `resolveAuditUserId`.
+   */
+  auditUserId: string;
 }
 
 export interface CreatedBroadcastPlan extends BroadcastPlan {
@@ -333,7 +341,12 @@ export async function createBroadcast(
   const planned: PlannedRecipient[] = createdRows.map(
     (row: { recipient_id: string; contact_id: string }) => {
       const r = byContact.get(row.contact_id)!;
-      return { recipientRowId: row.recipient_id, phone: r.phone, params: r.params };
+      return {
+        recipientRowId: row.recipient_id,
+        phone: r.phone,
+        params: r.params,
+        contactId: r.contactId,
+      };
     }
   );
 
@@ -348,6 +361,7 @@ export async function createBroadcast(
     planned,
     rejected,
     sendingApi,
+    auditUserId,
     duplicates: resolved.length - deduped.length,
   };
 }
@@ -488,6 +502,19 @@ export async function deliverBroadcast(
           meta_trace_id: null,
         })
         .eq('id', recipient.recipientRowId);
+
+      // Record the send in the recipient's conversation history. Only
+      // reached on a confirmed Meta success — a failed send (below)
+      // never creates a conversation or message row.
+      await recordBroadcastMessage(db, {
+        accountId: plan.accountId,
+        ownerUserId: plan.auditUserId,
+        contactId: recipient.contactId,
+        whatsappMessageId: sentMessageId,
+        templateName: plan.templateName,
+        templateRow: plan.templateRow,
+        params: recipient.params,
+      });
     } else {
       const fields = recipientErrorFields(lastError ?? new Error('Unknown error'));
       await db

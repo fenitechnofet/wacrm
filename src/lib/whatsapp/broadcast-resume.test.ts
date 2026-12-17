@@ -133,6 +133,13 @@ interface PlanFixture {
   templates?: Record<string, unknown>[];
   /** accounts.feature_flags — only consulted when sending_api is 'marketing_messages'. */
   account?: Record<string, unknown> | null;
+  /**
+   * whatsapp_config.user_id — resolved by `resolveAuditUserId` and
+   * stamped on a conversation created for a recipient with no existing
+   * one. Defaulted so existing fixtures that don't care about it keep
+   * working unchanged.
+   */
+  configOwnerUserId?: string;
 }
 
 interface PlanWrites {
@@ -168,10 +175,22 @@ function planDb(fx: PlanFixture, writes: PlanWrites = {}): SupabaseClient {
           writes.failedUpdate = row;
           return b;
         },
-        maybeSingle: async () => ({
-          data: fx.broadcast === undefined ? null : fx.broadcast,
-          error: null,
-        }),
+        maybeSingle: async () => {
+          // resolveAuditUserId's lookup (whatsapp_config.user_id, with
+          // accounts.owner_user_id as its fallback) also goes through
+          // `.maybeSingle()` — branch on table so it doesn't collide
+          // with the broadcast-row lookup below.
+          if (table === 'whatsapp_config') {
+            return { data: { user_id: fx.configOwnerUserId ?? 'owner-1' }, error: null };
+          }
+          if (table === 'accounts') {
+            return { data: null, error: null };
+          }
+          return {
+            data: fx.broadcast === undefined ? null : fx.broadcast,
+            error: null,
+          };
+        },
         single: async () => {
           if (table === 'accounts') {
             return { data: fx.account === undefined ? null : fx.account, error: null };
@@ -212,9 +231,11 @@ function recipient(
   id: string,
   phone: string | null,
   params: unknown = ['A123'],
+  contactId: string = `contact-${id}`,
 ) {
   return {
     id,
+    contact_id: contactId,
     template_params: params,
     contact: phone ? { phone } : null,
   };
@@ -247,11 +268,13 @@ describe('planBroadcastResume', () => {
     expect(plan.planned).toEqual([
       {
         recipientRowId: 'r1',
+        contactId: 'contact-r1',
         phone: '15551234567',
         params: ['A123', 'Friday'],
       },
       {
         recipientRowId: 'r2',
+        contactId: 'contact-r2',
         phone: '15559876543',
         params: ['B456', 'Monday'],
       },

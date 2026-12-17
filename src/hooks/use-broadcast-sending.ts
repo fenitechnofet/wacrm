@@ -493,6 +493,10 @@ export function useBroadcastSending(): UseBroadcastSendingReturn {
             // Read back off the row rather than re-resolved, so this
             // pass and any later resume send identical params.
             params: Array.isArray(r.template_params) ? r.template_params : [],
+            // Drives recording the send in this contact's conversation
+            // history (undefined only if the recipient row was somehow
+            // orphaned — contact_id SET NULL on contact delete).
+            ...(r.contact_id ? { contactId: r.contact_id } : {}),
             ...(messageParams ? { messageParams } : {}),
           }));
 

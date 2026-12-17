@@ -194,6 +194,15 @@ function InboxPageInner() {
               : c,
           );
         }
+        // Mirrors the initial fetch's `.not("last_message_at", "is",
+        // null)` filter: a conversation that's never had a visible
+        // send/reply exists only because a broadcast was sent to a
+        // contact with no prior conversation, and must stay out of the
+        // active Inbox until the recipient replies. Without this, the
+        // realtime INSERT the broadcast's own conversation-create
+        // triggers would otherwise surface it immediately regardless of
+        // the list query's filter.
+        if (!fetched.last_message_at) return prev;
         return [fetched, ...prev];
       });
     } finally {
@@ -296,11 +305,21 @@ function InboxPageInner() {
         // (realtime payloads never include joins). Skip both if we
         // already have the row — that shouldn't happen normally, but
         // out-of-order delivery would have us prepending a duplicate.
+        //
+        // A conversation created with no `last_message_at` yet exists
+        // only because a broadcast was just sent to a contact with no
+        // prior conversation — stay consistent with the initial list
+        // fetch's filter and leave it out of the Inbox until a reply
+        // sets it. `hydrateConversation` still runs (and applies the
+        // same check against the freshly-read row) so a later reply's
+        // conv-UPDATE isn't needed just to make it finally appear.
         if (!knownConvIdsRef.current.has(conv.id)) {
-          setConversations((prev) => {
-            if (prev.some((c) => c.id === conv.id)) return prev;
-            return [conv, ...prev];
-          });
+          if (conv.last_message_at) {
+            setConversations((prev) => {
+              if (prev.some((c) => c.id === conv.id)) return prev;
+              return [conv, ...prev];
+            });
+          }
           hydrateConversation(conv.id);
         }
       }

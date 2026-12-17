@@ -214,9 +214,35 @@ describe('createBroadcast — marketing_messages eligibility', () => {
  * deliverBroadcast when a recipient's plan.sendingApi is
  * 'marketing_messages'. cloud_api-only tests never touch these.
  */
-function deliveryDb(opts: { featureFlags?: string[]; onboardingStatus?: string | null } = {}) {
-  const { featureFlags = ['marketing_messages_api'], onboardingStatus = 'ONBOARDED' } = opts;
+/**
+ * `existingConversations` seeds the `conversations` fake, keyed by
+ * contactId — a contact absent from it gets a brand-new conversation
+ * (last_message_at starts NULL, so `recordBroadcastMessage` leaves it
+ * unbumped / hidden from the Inbox until a reply). A contact present in
+ * it already has a conversation with whatever `last_message_at` the
+ * test seeds, so the "reuse an already-active conversation" bump path
+ * can be exercised too.
+ */
+function deliveryDb(
+  opts: {
+    featureFlags?: string[];
+    onboardingStatus?: string | null;
+    existingConversations?: Record<string, { id: string; last_message_at: string | null }>;
+  } = {},
+) {
+  const {
+    featureFlags = ['marketing_messages_api'],
+    onboardingStatus = 'ONBOARDED',
+    existingConversations = {},
+  } = opts;
   const recipientUpdates: { id: string; patch: Record<string, unknown> }[] = [];
+  const conversations: Record<string, { id: string; last_message_at: string | null }> = {
+    ...existingConversations,
+  };
+  const conversationUpdates: { id: string; patch: Record<string, unknown> }[] = [];
+  const messageUpserts: Record<string, unknown>[] = [];
+  let convCounter = 0;
+
   const db = {
     from(table: string) {
       if (table === 'broadcast_recipients') {
@@ -267,10 +293,57 @@ function deliveryDb(opts: { featureFlags?: string[]; onboardingStatus?: string |
           }),
         };
       }
+      if (table === 'conversations') {
+        const filters: Record<string, unknown> = {};
+        const chain: Record<string, unknown> = {
+          select: () => chain,
+          eq: (col: string, val: unknown) => {
+            filters[col] = val;
+            return chain;
+          },
+          order: () => chain,
+          limit: () => {
+            const existing = conversations[filters.contact_id as string];
+            return Promise.resolve({
+              data: existing ? [{ id: existing.id, last_message_at: existing.last_message_at }] : [],
+              error: null,
+            });
+          },
+          insert: (row: { contact_id: string }) => ({
+            select: () => ({
+              single: () => {
+                const id = `conv-${++convCounter}`;
+                conversations[row.contact_id] = { id, last_message_at: null };
+                return Promise.resolve({ data: { id, last_message_at: null }, error: null });
+              },
+            }),
+          }),
+          update: (patch: Record<string, unknown>) => ({
+            eq: (_col: string, id: string) => {
+              conversationUpdates.push({ id, patch });
+              for (const cid of Object.keys(conversations)) {
+                if (conversations[cid].id === id) {
+                  conversations[cid].last_message_at = patch.last_message_at as string;
+                }
+              }
+              return Promise.resolve({ data: null, error: null });
+            },
+          }),
+        };
+        return chain;
+      }
+      if (table === 'messages') {
+        return {
+          upsert: (row: Record<string, unknown>) => {
+            messageUpserts.push(row);
+            return Promise.resolve({ data: null, error: null });
+          },
+        };
+      }
       throw new Error(`unexpected table: ${table}`);
     },
   } as unknown as SupabaseClient;
-  return { db, recipientUpdates };
+  return { db, recipientUpdates, conversationUpdates, messageUpserts, conversations };
 }
 
 function basePlan(overrides: Partial<BroadcastPlan>): BroadcastPlan {
@@ -290,9 +363,10 @@ function basePlan(overrides: Partial<BroadcastPlan>): BroadcastPlan {
       body_text: 'Hi',
       created_at: '',
     } as unknown as BroadcastPlan['templateRow'],
-    planned: [{ recipientRowId: 'r-1', phone: '14155550123', params: [] }],
+    planned: [{ recipientRowId: 'r-1', phone: '14155550123', params: [], contactId: 'c-1' }],
     rejected: 0,
     sendingApi: 'cloud_api',
+    auditUserId: 'owner-1',
     ...overrides,
   };
 }
@@ -329,7 +403,7 @@ describe('deliverBroadcast — sending API branch', () => {
         sendingApi: 'marketing_messages',
         // A phone that DOES generate more than one variant (trunk-0
         // alternative) — proves the restriction stops the loop early.
-        planned: [{ recipientRowId: 'r-1', phone: '919974574553', params: [] }],
+        planned: [{ recipientRowId: 'r-1', phone: '919974574553', params: [], contactId: 'c-1' }],
       }),
     );
     expect(sendMarketingMessage).toHaveBeenCalledTimes(1);
@@ -395,8 +469,8 @@ describe('deliverBroadcast — feature flag disabled mid-run (marketing_messages
       basePlan({
         sendingApi: 'marketing_messages',
         planned: [
-          { recipientRowId: 'r-1', phone: '14155550123', params: [] },
-          { recipientRowId: 'r-2', phone: '14155550124', params: [] },
+          { recipientRowId: 'r-1', phone: '14155550123', params: [], contactId: 'c-1' },
+          { recipientRowId: 'r-2', phone: '14155550124', params: [], contactId: 'c-2' },
         ],
       }),
     );
@@ -479,9 +553,9 @@ describe('deliverBroadcast — feature flag disabled mid-run (marketing_messages
       basePlan({
         sendingApi: 'marketing_messages',
         planned: [
-          { recipientRowId: 'r-1', phone: '14155550123', params: [] },
-          { recipientRowId: 'r-2', phone: '14155550124', params: [] },
-          { recipientRowId: 'r-3', phone: '14155550125', params: [] },
+          { recipientRowId: 'r-1', phone: '14155550123', params: [], contactId: 'c-1' },
+          { recipientRowId: 'r-2', phone: '14155550124', params: [], contactId: 'c-2' },
+          { recipientRowId: 'r-3', phone: '14155550125', params: [], contactId: 'c-3' },
         ],
       }),
     );
@@ -507,8 +581,8 @@ describe('deliverBroadcast — feature flag disabled mid-run (marketing_messages
       basePlan({
         sendingApi: 'marketing_messages',
         planned: [
-          { recipientRowId: 'r-1', phone: '14155550123', params: [] },
-          { recipientRowId: 'r-2', phone: '14155550124', params: [] },
+          { recipientRowId: 'r-1', phone: '14155550123', params: [], contactId: 'c-1' },
+          { recipientRowId: 'r-2', phone: '14155550124', params: [], contactId: 'c-2' },
         ],
       }),
     );
@@ -517,6 +591,97 @@ describe('deliverBroadcast — feature flag disabled mid-run (marketing_messages
     for (const u of recipientUpdates) {
       expect(u.patch.status).toBe('sent');
     }
+  });
+});
+
+// ============================================================
+// deliverBroadcast — recorded as an outgoing message in the
+// recipient's conversation history (the Inbox / AI-context gap).
+// ============================================================
+
+describe('deliverBroadcast — conversation history', () => {
+  beforeEach(() => {
+    vi.mocked(sendTemplateMessage).mockReset();
+    vi.mocked(sendMarketingMessage).mockReset();
+  });
+
+  it('creates a conversation + message for a never-before-seen contact, but leaves it unbumped (hidden from the Inbox until a reply)', async () => {
+    vi.mocked(sendMarketingMessage).mockResolvedValue({ messageId: 'wamid.new' });
+    const { db, conversationUpdates, messageUpserts, conversations } = deliveryDb();
+
+    await deliverBroadcast(
+      db,
+      basePlan({
+        sendingApi: 'marketing_messages',
+        planned: [{ recipientRowId: 'r-1', phone: '14155550123', params: ['Jane'], contactId: 'c-new' }],
+      }),
+    );
+
+    expect(conversations['c-new']).toBeDefined();
+    expect(messageUpserts).toHaveLength(1);
+    expect(messageUpserts[0]).toMatchObject({
+      conversation_id: conversations['c-new'].id,
+      sender_type: 'agent',
+      content_type: 'template',
+      content_text: 'Hi', // basePlan's templateRow body_text has no {{n}} placeholder
+      template_name: 'promo',
+      message_id: 'wamid.new',
+      status: 'sent',
+    });
+    // Never bumped — a brand-new broadcast-only conversation must not
+    // surface in the Inbox until the recipient actually replies.
+    expect(conversationUpdates).toHaveLength(0);
+  });
+
+  it('bumps last_message_at when the recipient already has an active conversation (reuse, not clutter)', async () => {
+    vi.mocked(sendMarketingMessage).mockResolvedValue({ messageId: 'wamid.reuse' });
+    const { db, conversationUpdates, messageUpserts } = deliveryDb({
+      existingConversations: {
+        'c-existing': { id: 'conv-existing', last_message_at: '2024-01-01T00:00:00.000Z' },
+      },
+    });
+
+    await deliverBroadcast(
+      db,
+      basePlan({
+        sendingApi: 'marketing_messages',
+        planned: [{ recipientRowId: 'r-1', phone: '14155550123', params: [], contactId: 'c-existing' }],
+      }),
+    );
+
+    expect(messageUpserts).toHaveLength(1);
+    expect(messageUpserts[0]).toMatchObject({
+      conversation_id: 'conv-existing',
+      message_id: 'wamid.reuse',
+    });
+    // Already active/visible — a new broadcast message to it is a
+    // normal update, same as any other outbound send bumping the thread.
+    expect(conversationUpdates).toHaveLength(1);
+    expect(conversationUpdates[0].id).toBe('conv-existing');
+  });
+
+  it('does not create a conversation or message for a failed send', async () => {
+    const err = new MetaApiError('Blocked', { code: 131049, httpStatus: 400 });
+    vi.mocked(sendMarketingMessage).mockRejectedValue(err);
+    const { db, messageUpserts, conversations } = deliveryDb();
+
+    await deliverBroadcast(
+      db,
+      basePlan({
+        sendingApi: 'marketing_messages',
+        planned: [{ recipientRowId: 'r-1', phone: '919974574553', params: [], contactId: 'c-failed' }],
+      }),
+    );
+
+    expect(messageUpserts).toHaveLength(0);
+    expect(conversations['c-failed']).toBeUndefined();
+  });
+});
+
+describe('deliverBroadcast — accounts-table lookup failure handling', () => {
+  beforeEach(() => {
+    vi.mocked(sendTemplateMessage).mockReset();
+    vi.mocked(sendMarketingMessage).mockReset();
   });
 
   it('does not stop the campaign when the accounts-table lookup itself errors (distinct from the flag genuinely being off)', async () => {

@@ -140,7 +140,7 @@ export async function resolveConversationByPhone(
   // `.maybeSingle()`, which errors on ≥2 rows: if duplicates predate the
   // unique index (migration 036), we resolve to the canonical survivor
   // instead of falling through and creating yet another (issue #363).
-  const conversation = await findOrCreateConversationRow(
+  const conversation = await findOrCreateConversationByContact(
     db,
     accountId,
     contactId,
@@ -160,16 +160,24 @@ export async function resolveConversationByPhone(
  * `(accountId, contactId)`. Handles the unique-index race the same way
  * the inbound webhook does: on a 23505 from a concurrent create,
  * re-resolve the winning row rather than failing the send.
+ *
+ * Exported so other find-or-create-a-conversation callers (the
+ * broadcast message log, in particular) reuse this exact one-
+ * conversation-per-(account, contact) convention instead of growing a
+ * third copy of it. `last_message_at` comes back alongside the id so a
+ * caller can tell a conversation that has never had a visible send/reply
+ * (still NULL) from one that's already active, without a second round
+ * trip.
  */
-async function findOrCreateConversationRow(
+export async function findOrCreateConversationByContact(
   db: SupabaseClient,
   accountId: string,
   contactId: string,
   ownerUserId: string
-): Promise<{ id: string; created: boolean }> {
+): Promise<{ id: string; created: boolean; lastMessageAt: string | null }> {
   const { data: existing, error: findErr } = await db
     .from('conversations')
-    .select('id')
+    .select('id, last_message_at')
     .eq('account_id', accountId)
     .eq('contact_id', contactId)
     .order('created_at', { ascending: true })
@@ -181,7 +189,11 @@ async function findOrCreateConversationRow(
   }
 
   if (existing && existing.length > 0) {
-    return { id: existing[0].id, created: false };
+    return {
+      id: existing[0].id,
+      created: false,
+      lastMessageAt: existing[0].last_message_at ?? null,
+    };
   }
 
   const { data: newConv, error: convErr } = await db
@@ -191,25 +203,29 @@ async function findOrCreateConversationRow(
       user_id: ownerUserId,
       contact_id: contactId,
     })
-    .select('id')
+    .select('id, last_message_at')
     .single();
 
   if (convErr || !newConv) {
     if (isUniqueViolation(convErr)) {
       const { data: raced } = await db
         .from('conversations')
-        .select('id')
+        .select('id, last_message_at')
         .eq('account_id', accountId)
         .eq('contact_id', contactId)
         .order('created_at', { ascending: true })
         .limit(1);
       if (raced && raced.length > 0) {
-        return { id: raced[0].id, created: false };
+        return {
+          id: raced[0].id,
+          created: false,
+          lastMessageAt: raced[0].last_message_at ?? null,
+        };
       }
     }
     console.error('[resolve-conversation] conversation create error:', convErr);
     throw new SendMessageError('db_error', 'Failed to create conversation', 500);
   }
 
-  return { id: newConv.id, created: true };
+  return { id: newConv.id, created: true, lastMessageAt: newConv.last_message_at ?? null };
 }

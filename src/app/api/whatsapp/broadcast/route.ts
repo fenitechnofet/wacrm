@@ -22,6 +22,7 @@ import {
   marketingMessagesIneligibleMessage,
 } from '@/lib/whatsapp/marketing-messages-eligibility'
 import { isRecipientMarketingRestrictedCode, type SendingApi } from '@/lib/whatsapp/broadcast-core'
+import { recordBroadcastMessage } from '@/lib/whatsapp/broadcast-message-log'
 
 const t = getT('Api')
 
@@ -70,6 +71,14 @@ interface NewRecipient {
    * sendTemplateMessage for the merge rules.
    */
   messageParams?: SendTimeParams
+  /**
+   * The recipient's `contacts.id`, when the caller has it (the wizard
+   * always does — it resolved these rows from `broadcast_recipients`).
+   * Drives recording the send in that contact's conversation history;
+   * optional so the legacy `phone_numbers` shape (which never carried
+   * one) keeps working exactly as before, just without a history entry.
+   */
+  contactId?: string
 }
 
 export async function POST(request: Request) {
@@ -276,6 +285,24 @@ export async function POST(request: Request) {
           whatsapp_message_id: sentMessageId,
         })
         sentCount++
+
+        // Record the send in the recipient's conversation history. Only
+        // reached on a confirmed Meta success — a failed send never
+        // creates a conversation or message row. Skipped (not an error)
+        // when the caller used the legacy phone_numbers shape and never
+        // supplied a contactId.
+        if (recipient.contactId) {
+          await recordBroadcastMessage(supabaseAdmin(), {
+            accountId,
+            ownerUserId: userId,
+            contactId: recipient.contactId,
+            whatsappMessageId: sentMessageId,
+            templateName: template_name,
+            templateRow,
+            params: recipient.params,
+            templateMessageParams: recipient.messageParams,
+          })
+        }
       } else {
         const err = lastError instanceof MetaApiError ? lastError : null
         const errorMessage =
