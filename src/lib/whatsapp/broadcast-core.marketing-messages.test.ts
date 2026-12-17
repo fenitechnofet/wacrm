@@ -56,7 +56,7 @@ function eligibilityDb(opts: {
     featureFlags = ['marketing_messages_api'],
     onboardingStatus = 'ONBOARDED',
     templateCategory = 'Marketing',
-    templateStatus = 'Approved',
+    templateStatus = 'APPROVED',
     captureRpcArgs,
   } = opts;
 
@@ -286,7 +286,7 @@ function basePlan(overrides: Partial<BroadcastPlan>): BroadcastPlan {
       user_id: 'u1',
       name: 'promo',
       category: 'Marketing',
-      status: 'Approved',
+      status: 'APPROVED',
       body_text: 'Hi',
       created_at: '',
     } as unknown as BroadcastPlan['templateRow'],

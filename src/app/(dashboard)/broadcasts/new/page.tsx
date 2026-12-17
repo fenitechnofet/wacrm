@@ -267,6 +267,7 @@ export default function NewBroadcastPage() {
               sendingApi={sendingApi}
               onSendingApiChange={setSendingApi}
               marketingMessagesEligible={marketingMessagesEligibility.eligible}
+              marketingMessagesIneligibleReason={marketingMessagesEligibility.reason}
             />
           )}
         </div>

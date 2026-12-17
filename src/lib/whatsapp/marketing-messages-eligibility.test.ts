@@ -8,7 +8,7 @@ const ELIGIBLE = {
   featureEnabled: true,
   onboardingStatus: 'ONBOARDED',
   templateCategory: 'Marketing',
-  templateStatus: 'Approved',
+  templateStatus: 'APPROVED',
 }
 
 describe('evaluateMarketingMessagesEligibility', () => {
@@ -42,7 +42,7 @@ describe('evaluateMarketingMessagesEligibility', () => {
 
   it('rejects a template that is not Approved', () => {
     expect(
-      evaluateMarketingMessagesEligibility({ ...ELIGIBLE, templateStatus: 'Pending' }),
+      evaluateMarketingMessagesEligibility({ ...ELIGIBLE, templateStatus: 'PENDING' }),
     ).toEqual({ eligible: false, reason: 'template_not_approved' })
   })
 
@@ -52,7 +52,7 @@ describe('evaluateMarketingMessagesEligibility', () => {
         featureEnabled: false,
         onboardingStatus: null,
         templateCategory: 'Utility',
-        templateStatus: 'Pending',
+        templateStatus: 'PENDING',
       }),
     ).toEqual({ eligible: false, reason: 'feature_disabled' })
   })

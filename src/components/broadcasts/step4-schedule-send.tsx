@@ -18,6 +18,10 @@ import {
 import { ArrowLeft, Send, Loader2, Users, Save, Megaphone } from 'lucide-react';
 import { useTranslations } from 'next-intl';
 import type { SendingApi } from '@/hooks/use-broadcast-sending';
+import {
+  marketingMessagesIneligibleMessage,
+  type MarketingMessagesIneligibleReason,
+} from '@/lib/whatsapp/marketing-messages-eligibility';
 
 interface Step4Props {
   name: string;
@@ -40,6 +44,8 @@ interface Step4Props {
    * exists and why it isn't available yet.
    */
   marketingMessagesEligible: boolean;
+  /** Which condition is unmet, when `marketingMessagesEligible` is false. */
+  marketingMessagesIneligibleReason?: MarketingMessagesIneligibleReason | null;
 }
 
 export function Step4ScheduleSend({
@@ -55,6 +61,7 @@ export function Step4ScheduleSend({
   sendingApi,
   onSendingApiChange,
   marketingMessagesEligible,
+  marketingMessagesIneligibleReason,
 }: Step4Props) {
   const t = useTranslations('Broadcasts.wizard');
   const [showConfirm, setShowConfirm] = useState(false);
@@ -84,6 +91,10 @@ export function Step4ScheduleSend({
         : audience.type === 'csv'
           ? t('scheduleSend.audienceCsv')
           : t('scheduleSend.audienceField');
+
+  const marketingMessagesIneligibleText = marketingMessagesIneligibleReason
+    ? marketingMessagesIneligibleMessage(marketingMessagesIneligibleReason)
+    : t('scheduleSend.marketingMessagesIneligible');
 
   return (
     <div className="space-y-6">
@@ -169,11 +180,7 @@ export function Step4ScheduleSend({
             type="button"
             disabled={isProcessing || !marketingMessagesEligible}
             onClick={() => onSendingApiChange('marketing_messages')}
-            title={
-              marketingMessagesEligible
-                ? undefined
-                : t('scheduleSend.marketingMessagesIneligible')
-            }
+            title={marketingMessagesEligible ? undefined : marketingMessagesIneligibleText}
             className={`flex items-start gap-2 rounded-lg border p-3 text-left transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
               sendingApi === 'marketing_messages'
                 ? 'border-primary bg-primary/10'
@@ -188,7 +195,7 @@ export function Step4ScheduleSend({
               <span className="block text-xs text-muted-foreground">
                 {marketingMessagesEligible
                   ? t('scheduleSend.marketingMessagesHint')
-                  : t('scheduleSend.marketingMessagesIneligible')}
+                  : marketingMessagesIneligibleText}
               </span>
             </span>
           </button>

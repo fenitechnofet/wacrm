@@ -49,7 +49,7 @@ export function evaluateMarketingMessagesEligibility(
   if (input.templateCategory !== 'Marketing') {
     return { eligible: false, reason: 'template_not_marketing' }
   }
-  if (input.templateStatus !== 'Approved') {
+  if (input.templateStatus !== 'APPROVED') {
     return { eligible: false, reason: 'template_not_approved' }
   }
   return { eligible: true, reason: null }
