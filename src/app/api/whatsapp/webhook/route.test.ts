@@ -1134,6 +1134,42 @@ describe('inbound webhook: automation waiting for a reply', () => {
   })
 })
 
+describe('inbound webhook: AI stands down only for THIS message being handled (regression)', () => {
+  // Root cause: the AI gate used to stand down whenever the account had
+  // ANY active new_message_received/keyword_match automation, regardless
+  // of whether it actually matched the current inbound. Now the webhook
+  // passes the real per-trigger match result — runAutomationsForTrigger
+  // returning `true` means an automation's trigger condition matched and
+  // it ran; `false` means it was active but didn't match this message.
+
+  it('an active but non-matching automation does not block the AI reply', async () => {
+    // The automation exists and is active (that's why runAutomationsForTrigger
+    // gets called at all), but its keyword/condition didn't match this
+    // particular inbound — the engine reports no match.
+    h.runAutomationsForTrigger.mockResolvedValue(false)
+
+    await runWebhook()
+
+    const triggered = h.runAutomationsForTrigger.mock.calls.map(
+      (call) => (call[0] as { triggerType: string }).triggerType,
+    )
+    expect(triggered).toEqual(
+      expect.arrayContaining(['new_message_received', 'keyword_match']),
+    )
+    expect(h.dispatchInboundToAiReply).toHaveBeenCalledTimes(1)
+  })
+
+  it('an automation that actually matches and handles this message suppresses the AI reply', async () => {
+    h.runAutomationsForTrigger.mockImplementation(
+      async (input: { triggerType: string }) => input.triggerType === 'keyword_match',
+    )
+
+    await runWebhook()
+
+    expect(h.dispatchInboundToAiReply).not.toHaveBeenCalled()
+  })
+})
+
 describe('inbound webhook: oversized body cap', () => {
   it('answers 413 for a body over the cap and schedules no processing', async () => {
     const before = h.state.afterCallbacks.length

@@ -915,8 +915,23 @@ async function processMessage(
   // logging zero steps. `runAutomationsForTrigger` owns its own try/catch
   // and never throws; the `.catch` is belt-and-braces so one trigger
   // type's failure can't skip the rest of the loop.
+  //
+  // Content-level trigger types (`new_message_received`, `keyword_match`,
+  // `interactive_reply`) are the ones that mean "an automation handled
+  // THIS message" — its return value says whether any automation actually
+  // matched, not just whether an active one of that trigger type exists.
+  // That result (not the mere existence of an active automation) is what
+  // decides whether the AI auto-reply below must stand down, so a
+  // non-matching automation elsewhere in the account can never globally
+  // block AI replies.
+  const CONTENT_LEVEL_TRIGGERS = new Set([
+    'new_message_received',
+    'keyword_match',
+    'interactive_reply',
+  ])
+  let messageHandledByAutomation = false
   for (const triggerType of automationTriggers) {
-    await runAutomationsForTrigger({
+    const matched = await runAutomationsForTrigger({
       accountId,
       triggerType,
       contactId: contactRecord.id,
@@ -927,18 +942,27 @@ async function processMessage(
         // trigger's exact-id match.
         interactive_reply_id: interactiveReplyId ?? undefined,
       },
-    }).catch((err) => console.error('[automations] dispatch failed:', err))
+    }).catch((err) => {
+      console.error('[automations] dispatch failed:', err)
+      return false
+    })
+    if (matched && CONTENT_LEVEL_TRIGGERS.has(triggerType)) {
+      messageHandledByAutomation = true
+    }
   }
 
-  // AI auto-reply. Runs only for plain-text inbound the deterministic
-  // flow runner did NOT consume (flows win over the LLM), and only when
-  // the account has enabled it. Awaited inside `after()` (same reason as
-  // the webhook dispatch below); `dispatchInboundToAiReply` owns its
-  // eligibility gates + try/catch and never throws.
+  // AI auto-reply. Runs only for plain-text inbound that neither the
+  // deterministic flow runner, a parked "wait for reply" automation, nor a
+  // matching message-level automation actually handled (flows and
+  // automations win over the LLM), and only when the account has enabled
+  // it. Awaited inside `after()` (same reason as the webhook dispatch
+  // below); `dispatchInboundToAiReply` owns its eligibility gates +
+  // try/catch and never throws.
+  const aiStandsDownForAutomation = contentConsumed || messageHandledByAutomation
   const aiReplyEligibleForDispatch =
-    !contentConsumed && !interactiveReplyId && inboundText.trim().length > 0
+    !aiStandsDownForAutomation && !interactiveReplyId && inboundText.trim().length > 0
   console.info(
-    `[ai auto-reply] conv=${conversation.id} dispatch ${aiReplyEligibleForDispatch ? 'invoked' : 'skipped'} (contentConsumed=${contentConsumed}, interactiveReply=${Boolean(interactiveReplyId)}, hasText=${inboundText.trim().length > 0})`,
+    `[ai auto-reply] conv=${conversation.id} dispatch ${aiReplyEligibleForDispatch ? 'invoked' : 'skipped'} (contentConsumed=${contentConsumed}, messageHandledByAutomation=${messageHandledByAutomation}, interactiveReply=${Boolean(interactiveReplyId)}, hasText=${inboundText.trim().length > 0})`,
   )
   if (aiReplyEligibleForDispatch) {
     await dispatchInboundToAiReply({

@@ -32,10 +32,15 @@ interface DispatchArgs {
 /**
  * AI auto-reply for a freshly-arrived inbound message.
  *
- * Invoked from the WhatsApp webhook's `after()` block, only when no
- * deterministic flow consumed the message (flows win). Mirrors the flow
- * runner's contract: it owns its try/catch and NEVER throws — a failing
- * or slow LLM call must not affect the webhook's 200 to Meta.
+ * Invoked from the WhatsApp webhook's `after()` block, only when no Flow
+ * and no matching Automation actually handled this specific message
+ * (flows and automations win — the caller decides this by checking what
+ * actually matched/ran for THIS inbound, not by checking whether the
+ * account merely has an active automation of some trigger type; a
+ * non-matching automation elsewhere in the account must never globally
+ * block AI replies). Mirrors the flow runner's contract: it owns its
+ * try/catch and NEVER throws — a failing or slow LLM call must not
+ * affect the webhook's 200 to Meta.
  *
  * Eligibility gates (any → silent no-op):
  *   - AI off / auto-reply disabled for the account
@@ -75,26 +80,6 @@ export async function dispatchInboundToAiReply(
       return
     }
     log('ai config loaded: auto-reply enabled')
-
-    // Deterministic, user-configured responders win over the LLM — the
-    // caller already excludes messages a Flow consumed. Message-level
-    // automations (`new_message_received` / `keyword_match`) are
-    // dispatched independently for this same inbound and may send their
-    // own reply, so if the account has any active one we stand down to
-    // avoid double-texting the customer. (Relationship triggers like
-    // `first_inbound_message` don't count — they're not per-message
-    // auto-responders.)
-    const { data: autoResponders } = await db
-      .from('automations')
-      .select('id')
-      .eq('account_id', accountId)
-      .eq('is_active', true)
-      .in('trigger_type', ['new_message_received', 'keyword_match'])
-      .limit(1)
-    if (autoResponders && autoResponders.length > 0) {
-      log('early return: account has an active message-level automation (standing down)')
-      return
-    }
 
     const { data: conv, error: convErr } = await db
       .from('conversations')

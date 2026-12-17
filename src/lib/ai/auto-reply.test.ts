@@ -158,14 +158,6 @@ describe('dispatchInboundToAiReply — eligibility gates', () => {
     expect(systemPrompt).toContain('Returns accepted within 30 days.')
   })
 
-  it('stands down when an active message-level automation exists', async () => {
-    h.state.autoResponders = [{ id: 'auto-1' }]
-    await dispatchInboundToAiReply(ARGS)
-    expect(h.generateReply).not.toHaveBeenCalled()
-    expect(h.engineSendText).not.toHaveBeenCalled()
-    expect(h.sendTypingIndicator).not.toHaveBeenCalled()
-  })
-
   it('does not send when the atomic slot claim loses the race', async () => {
     h.state.claim = false
     await dispatchInboundToAiReply(ARGS)
@@ -237,6 +229,30 @@ describe('dispatchInboundToAiReply — eligibility gates', () => {
     }
     await dispatchInboundToAiReply(ARGS)
     expect(h.engineSendText).not.toHaveBeenCalled()
+  })
+
+  it('sends consecutive replies while under the configured limit, then stops at the cap', async () => {
+    // Simulates three separate inbound messages landing one after another
+    // on the same conversation, each incrementing ai_reply_count the way
+    // claim_ai_reply_slot does — the cap (3) is reached on the 4th.
+    for (let replyCount = 0; replyCount < 3; replyCount++) {
+      h.state.conv = {
+        assigned_agent_id: null,
+        ai_autoreply_disabled: false,
+        ai_reply_count: replyCount,
+      }
+      await dispatchInboundToAiReply(ARGS)
+    }
+    expect(h.engineSendText).toHaveBeenCalledTimes(3)
+
+    h.state.conv = {
+      assigned_agent_id: null,
+      ai_autoreply_disabled: false,
+      ai_reply_count: 3,
+    }
+    await dispatchInboundToAiReply(ARGS)
+    // The 4th inbound finds the cap already reached — no additional send.
+    expect(h.engineSendText).toHaveBeenCalledTimes(3)
   })
 
   it('skips when there is nothing to reply to', async () => {

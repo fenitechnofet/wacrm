@@ -290,6 +290,59 @@ describe("runAutomationsForTrigger — tenant isolation", () => {
     expect(filters).toContainEqual(["eq", "id", "c1"]);
     expect(filters).toContainEqual(["eq", "account_id", ACCOUNT]);
   });
+
+  it("returns false when an active automation of this trigger type exists but its condition doesn't match (AI gating regression)", async () => {
+    // The webhook's AI auto-reply gate relies on this return value to
+    // tell "an active automation exists" apart from "an automation
+    // actually handled THIS message" — only the latter should make the
+    // AI stand down.
+    h.state.owned = { id: "c1" };
+    h.state.automations = [
+      {
+        id: "a1",
+        account_id: ACCOUNT,
+        user_id: "u1",
+        name: "kw",
+        trigger_type: "keyword_match",
+        trigger_config: { match_type: "contains", keywords: ["refund"] },
+        is_active: true,
+      },
+    ];
+
+    const matched = await runAutomationsForTrigger({
+      accountId: ACCOUNT,
+      triggerType: "keyword_match",
+      contactId: "c1",
+      context: { message_text: "hello there" }, // doesn't contain "refund"
+    });
+
+    expect(matched).toBe(false);
+  });
+
+  it("returns true when an automation's trigger condition actually matches and it ran", async () => {
+    h.state.owned = { id: "c1" };
+    h.state.automations = [
+      {
+        id: "a1",
+        account_id: ACCOUNT,
+        user_id: "u1",
+        name: "kw",
+        trigger_type: "keyword_match",
+        trigger_config: { match_type: "contains", keywords: ["refund"] },
+        is_active: true,
+      },
+    ];
+    h.state.steps = [];
+
+    const matched = await runAutomationsForTrigger({
+      accountId: ACCOUNT,
+      triggerType: "keyword_match",
+      contactId: "c1",
+      context: { message_text: "I want a refund please" },
+    });
+
+    expect(matched).toBe(true);
+  });
 });
 
 describe("automation_logs — status is seeded pessimistically (issue #409)", () => {
