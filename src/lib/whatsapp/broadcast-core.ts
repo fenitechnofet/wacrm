@@ -37,6 +37,7 @@ import {
   marketingMessagesIneligibleMessage,
 } from '@/lib/whatsapp/marketing-messages-eligibility';
 import { recordBroadcastMessage } from '@/lib/whatsapp/broadcast-message-log';
+import { applyPendingBroadcastRecipientStatuses } from '@/lib/whatsapp/broadcast-recipient-webhook';
 
 export type SendingApi = 'cloud_api' | 'marketing_messages';
 
@@ -502,6 +503,12 @@ export async function deliverBroadcast(
           meta_trace_id: null,
         })
         .eq('id', recipient.recipientRowId);
+
+      // Replay any status webhook that raced ahead of the UPDATE
+      // above and found no row to match (see broadcast-recipient-
+      // webhook.ts) — must run right after whatsapp_message_id is
+      // persisted, before anything else that could add latency.
+      await applyPendingBroadcastRecipientStatuses(db, sentMessageId);
 
       // Record the send in the recipient's conversation history. Only
       // reached on a confirmed Meta success — a failed send (below)

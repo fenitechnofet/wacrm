@@ -18,6 +18,7 @@ import {
   type DeliveryLeaseResult,
 } from '@/lib/whatsapp/broadcast-delivery-lease';
 import { fetchAllInChunks, fetchAllPages } from '@/lib/supabase/paged-query';
+import { replayRecipientStatus } from '@/lib/whatsapp/broadcast-recipient-replay-client';
 import { BroadcastRecipient, Contact, MessageTemplate } from '@/types';
 import { getT } from '@/lib/i18n/translate';
 
@@ -577,6 +578,19 @@ export function useBroadcastSending(): UseBroadcastSendingReturn {
                   meta_trace_id: null,
                 })
                 .eq('id', recipient.id);
+
+              // A status webhook for this wamid may have arrived
+              // before the UPDATE above committed and found no row to
+              // match yet (see broadcast-recipient-webhook.ts) — it's
+              // parked server-side; replay it now that the row exists.
+              // Best-effort and never blocks the send loop — see
+              // replayRecipientStatus for why a failure here is safe.
+              if (result.whatsapp_message_id) {
+                void replayRecipientStatus({
+                  recipientId: recipient.id,
+                  whatsappMessageId: result.whatsapp_message_id,
+                });
+              }
             } else {
               failedCount++;
               await supabase

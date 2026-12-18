@@ -113,14 +113,28 @@ vi.mock('@supabase/supabase-js', () => ({
         case 'broadcast_recipients':
           return {
             select: () => ({
-              eq: () => ({
-                eq: () => ({
-                  order: () => ({
-                    limit: () =>
-                      Promise.resolve({ data: [], error: null }),
+              eq: (column: string) => {
+                // The bare existence check applyRecipientStatusUpdate
+                // runs before touching a row (see
+                // broadcast-recipient-webhook.ts) — a single
+                // .eq('whatsapp_message_id', wamid), resolved directly.
+                if (column === 'whatsapp_message_id') {
+                  const row = h.state.broadcastRecipient
+                  return Promise.resolve({
+                    data: row ? [{ id: row.id }] : [],
+                    error: null,
+                  })
+                }
+                // flagBroadcastReply's lookup: .eq().eq().order().limit()
+                return {
+                  eq: () => ({
+                    order: () => ({
+                      limit: () =>
+                        Promise.resolve({ data: [], error: null }),
+                    }),
                   }),
-                }),
-              }),
+                }
+              },
             }),
             update: (patch: Record<string, unknown>) => ({
               eq: () => ({
@@ -136,6 +150,21 @@ vi.mock('@supabase/supabase-js', () => ({
                   },
                 }),
               }),
+            }),
+          }
+        case 'pending_broadcast_recipient_statuses':
+          // Not under test here (see broadcast-recipient-webhook.test.ts
+          // for the park/replay behavior itself) — every status in this
+          // file's fixtures resolves a real broadcastRecipient row
+          // directly, so nothing is ever parked.
+          return {
+            select: () => ({
+              eq: () => Promise.resolve({ data: [], error: null }),
+            }),
+            upsert: () => Promise.resolve({ error: null }),
+            delete: () => ({
+              eq: () => Promise.resolve({ data: null, error: null }),
+              lt: () => Promise.resolve({ data: null, error: null }),
             }),
           }
         case 'contacts':

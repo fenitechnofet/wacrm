@@ -14,6 +14,14 @@ vi.mock('@/lib/whatsapp/encryption', () => ({
 vi.mock('@/lib/api/v1/contacts', () => ({
   findOrCreateContact: vi.fn(async () => ({ id: 'c1' })),
 }));
+vi.mock('@/lib/whatsapp/broadcast-recipient-webhook', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./broadcast-recipient-webhook')>();
+  return {
+    ...actual,
+    applyPendingBroadcastRecipientStatuses: vi.fn(actual.applyPendingBroadcastRecipientStatuses),
+  };
+});
+
 vi.mock('@/lib/whatsapp/meta-api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./meta-api')>();
   return {
@@ -24,6 +32,7 @@ vi.mock('@/lib/whatsapp/meta-api', async (importOriginal) => {
 });
 
 import { sendTemplateMessage, sendMarketingMessage, MetaApiError } from '@/lib/whatsapp/meta-api';
+import { applyPendingBroadcastRecipientStatuses } from '@/lib/whatsapp/broadcast-recipient-webhook';
 
 // ============================================================
 // isRecipientMarketingRestrictedCode — the no-retry / no-fallback gate.
@@ -228,12 +237,20 @@ function deliveryDb(
     featureFlags?: string[];
     onboardingStatus?: string | null;
     existingConversations?: Record<string, { id: string; last_message_at: string | null }>;
+    /**
+     * Status events parked as if a Meta webhook raced ahead of this
+     * recipient's whatsapp_message_id write (see
+     * broadcast-recipient-webhook.ts) — keyed by wamid, exactly the
+     * shape pending_broadcast_recipient_statuses stores.
+     */
+    pendingStatuses?: Record<string, unknown>[];
   } = {},
 ) {
   const {
     featureFlags = ['marketing_messages_api'],
     onboardingStatus = 'ONBOARDED',
     existingConversations = {},
+    pendingStatuses = [],
   } = opts;
   const recipientUpdates: { id: string; patch: Record<string, unknown> }[] = [];
   const conversations: Record<string, { id: string; last_message_at: string | null }> = {
@@ -243,22 +260,64 @@ function deliveryDb(
   const messageUpserts: Record<string, unknown>[] = [];
   let convCounter = 0;
 
+  // A single mutable recipient row backing both call shapes
+  // deliverBroadcast's send loop and the status-sync replay use:
+  // `.update(patch).eq('id', recipientRowId)` (the send path's own
+  // write) and `.select('id').eq('whatsapp_message_id', wamid)` /
+  // `.update(patch).eq('whatsapp_message_id', wamid).in('status', [...])`
+  // (applyBroadcastRecipientStatus / applyPendingBroadcastRecipientStatuses).
+  const recipientRow: Record<string, unknown> = {
+    id: 'r-1',
+    status: 'pending',
+    whatsapp_message_id: null,
+  };
+  let pendingRows: Record<string, unknown>[] = pendingStatuses.map((r) => ({ ...r }));
+
   const db = {
     from(table: string) {
       if (table === 'broadcast_recipients') {
         const chain: Record<string, unknown> = {
           select: () => chain,
-          eq: (col: string) => {
+          eq: (col: string, val: unknown) => {
             // finalizeBroadcastStatus's count query — no pending/failed
             // rows left, so it proceeds straight to the terminal write.
             if (col === 'status') return Promise.resolve({ count: 0, error: null });
+            if (col === 'whatsapp_message_id') {
+              // Bare existence check (applyRecipientStatusUpdate) —
+              // never chained further, so resolve directly.
+              return Promise.resolve({
+                data: recipientRow.whatsapp_message_id === val ? [{ id: recipientRow.id }] : [],
+                error: null,
+              });
+            }
             return chain;
           },
           then: (resolve: (r: { count: number; error: null }) => unknown) =>
             resolve({ count: 1, error: null }),
           update: (patch: Record<string, unknown>) => ({
-            eq: (_col: string, id: string) => {
-              recipientUpdates.push({ id, patch });
+            eq: (col: string, val: unknown) => {
+              if (col === 'id') {
+                recipientUpdates.push({ id: val as string, patch });
+                Object.assign(recipientRow, patch);
+                return Promise.resolve({ data: null, error: null });
+              }
+              if (col === 'whatsapp_message_id') {
+                // The status-sync predecessor-guarded update — see
+                // applyRecipientStatusUpdate in broadcast-recipient-webhook.ts.
+                return {
+                  in: (_statusCol: string, allowed: string[]) => ({
+                    select: () => {
+                      const matches = recipientRow.whatsapp_message_id === val;
+                      if (matches && allowed.includes(recipientRow.status as string)) {
+                        Object.assign(recipientRow, patch);
+                        recipientUpdates.push({ id: recipientRow.id as string, patch });
+                        return Promise.resolve({ data: [{ id: recipientRow.id }], error: null });
+                      }
+                      return Promise.resolve({ data: [], error: null });
+                    },
+                  }),
+                };
+              }
               return Promise.resolve({ data: null, error: null });
             },
           }),
@@ -340,12 +399,28 @@ function deliveryDb(
           },
         };
       }
+      if (table === 'pending_broadcast_recipient_statuses') {
+        return {
+          select: () => ({
+            eq: (_col: string, val: unknown) =>
+              Promise.resolve({
+                data: pendingRows.filter((r) => r.whatsapp_message_id === val),
+                error: null,
+              }),
+          }),
+          delete: () => ({
+            eq: (_col: string, val: unknown) => {
+              pendingRows = pendingRows.filter((r) => r.whatsapp_message_id !== val);
+              return Promise.resolve({ data: null, error: null });
+            },
+          }),
+        };
+      }
       throw new Error(`unexpected table: ${table}`);
     },
   } as unknown as SupabaseClient;
   return { db, recipientUpdates, conversationUpdates, messageUpserts, conversations };
 }
-
 function basePlan(overrides: Partial<BroadcastPlan>): BroadcastPlan {
   return {
     broadcastId: 'b-1',
@@ -391,6 +466,47 @@ describe('deliverBroadcast — sending API branch', () => {
     await deliverBroadcast(db, basePlan({ sendingApi: 'marketing_messages' }));
     expect(sendMarketingMessage).toHaveBeenCalled();
     expect(sendTemplateMessage).not.toHaveBeenCalled();
+  });
+
+  it('replays any parked status for this wamid right after persisting whatsapp_message_id (cloud_api)', async () => {
+    vi.mocked(sendTemplateMessage).mockResolvedValue({ messageId: 'wamid.1' });
+    vi.mocked(applyPendingBroadcastRecipientStatuses).mockClear();
+    const { db } = deliveryDb();
+    await deliverBroadcast(db, basePlan({ sendingApi: 'cloud_api' }));
+    expect(applyPendingBroadcastRecipientStatuses).toHaveBeenCalledWith(db, 'wamid.1');
+  });
+
+  it('replays any parked status for this wamid right after persisting whatsapp_message_id (marketing_messages)', async () => {
+    vi.mocked(sendMarketingMessage).mockResolvedValue({ messageId: 'wamid.1' });
+    vi.mocked(applyPendingBroadcastRecipientStatuses).mockClear();
+    const { db } = deliveryDb();
+    await deliverBroadcast(db, basePlan({ sendingApi: 'marketing_messages' }));
+    expect(applyPendingBroadcastRecipientStatuses).toHaveBeenCalledWith(db, 'wamid.1');
+  });
+
+  it('a failed (131049) status parked before this send actually lands on the recipient row once the send-path write commits', async () => {
+    vi.mocked(sendTemplateMessage).mockResolvedValue({ messageId: 'wamid.1' });
+    const { db, recipientUpdates } = deliveryDb({
+      pendingStatuses: [
+        {
+          whatsapp_message_id: 'wamid.1',
+          status: 'failed',
+          error_code: 131049,
+          error_title: 'Blocked',
+          error_details: 'ecosystem',
+          occurred_at: '2026-12-17T10:00:00.000Z',
+        },
+      ],
+    });
+    await deliverBroadcast(db, basePlan({ sendingApi: 'cloud_api' }));
+    // Two writes on this recipient: the send path's own 'sent' write,
+    // then the replay's 'failed' write landing right after.
+    expect(recipientUpdates.map((u) => u.patch.status)).toEqual(['sent', 'failed']);
+    expect(recipientUpdates[1].patch).toMatchObject({
+      error_code: 131049,
+      error_title: 'Blocked',
+      error_details: 'ecosystem',
+    });
   });
 
   it('never retries a phone variant on a 131049 marketing restriction', async () => {
@@ -543,6 +659,9 @@ describe('deliverBroadcast — feature flag disabled mid-run (marketing_messages
               }),
             }),
           };
+        }
+        if (table === 'pending_broadcast_recipient_statuses') {
+          return { select: () => ({ eq: () => Promise.resolve({ data: [], error: null }) }) };
         }
         throw new Error(`unexpected table: ${table}`);
       },
@@ -737,6 +856,9 @@ describe('deliverBroadcast — accounts-table lookup failure handling', () => {
             }),
           };
         }
+        if (table === 'pending_broadcast_recipient_statuses') {
+          return { select: () => ({ eq: () => Promise.resolve({ data: [], error: null }) }) };
+        }
         throw new Error(`unexpected table: ${table}`);
       },
     } as unknown as SupabaseClient;
@@ -766,6 +888,9 @@ describe('deliverBroadcast — accounts-table lookup failure handling', () => {
         }
         if (table === 'broadcasts') {
           return { update: () => ({ eq: () => Promise.resolve({ data: null, error: null }) }) };
+        }
+        if (table === 'pending_broadcast_recipient_statuses') {
+          return { select: () => ({ eq: () => Promise.resolve({ data: [], error: null }) }) };
         }
         throw new Error(`unexpected table queried for a cloud_api plan: ${table}`);
       },
